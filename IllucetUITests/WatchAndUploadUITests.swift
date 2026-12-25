@@ -779,6 +779,38 @@ extension WatchAndUploadUITests {
         capture(app, "Exit returns to Download")
     }
 
+    func testShortsBackRequiresARightwardEdgeDrag() {
+        continueAfterFailure = false
+        let app = open("watch")
+        let shorts = app.buttons["watch.navigation.shorts"]
+        XCTAssertTrue(shorts.waitForExistence(timeout: 5))
+        shorts.tap()
+        let surface = app.buttons["watch.playPause"]
+        XCTAssertTrue(surface.waitForExistence(timeout: 5))
+        let title = app.buttons["watch.description"]
+        XCTAssertTrue(title.waitForExistence(timeout: 4))
+        let first = title.label
+        let middle = surface.coordinate(withNormalizedOffset: .init(dx: 0.32, dy: 0.38))
+        let right = surface.coordinate(withNormalizedOffset: .init(dx: 0.82, dy: 0.38))
+        middle.press(forDuration: 0.06, thenDragTo: right)
+        XCTAssertTrue(shorts.isSelected)
+        XCTAssertEqual(title.label, first)
+
+        // A vertical swipe starting near the left edge must still page forward.
+        func edge(_ y: CGFloat) -> XCUICoordinate {
+            surface.coordinate(withNormalizedOffset: .init(dx: 0, dy: y))
+                .withOffset(CGVector(dx: 12, dy: 0))
+        }
+        edge(0.68).press(forDuration: 0.08, thenDragTo: edge(0.12),
+                         withVelocity: .fast, thenHoldForDuration: 0.35)
+        let changed = XCTNSPredicateExpectation(predicate: NSPredicate(format: "label != %@", first), object: title)
+        XCTAssertEqual(XCTWaiter.wait(for: [changed], timeout: 5), .completed)
+        XCTAssertTrue(shorts.isSelected)
+        edge(0.38).press(forDuration: 0.06, thenDragTo: surface.coordinate(withNormalizedOffset: .init(dx: 0.78, dy: 0.38)))
+        XCTAssertTrue(app.buttons["watch.showSearch"].waitForExistence(timeout: 4))
+        XCTAssertTrue(app.buttons["watch.navigation.home"].isSelected)
+    }
+
     func testWatchFeedRefreshFourShortsAndVerticalPaging() {
         let app = open("watch")
         let first = app.buttons["watch.poster.YE7VzlLtp-4"]

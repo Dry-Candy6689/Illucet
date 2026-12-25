@@ -1163,14 +1163,35 @@ struct WatchPlayerView: View {
     }
 }
 
+/// Only a rightward drag that starts at the leading edge should leave Shorts.
+/// Let the pager own vertical drags, including ones close to the edge.
 private struct WatchShortBack: UIGestureRecognizerRepresentable {
     let close: () -> Void
-    func makeUIGestureRecognizer(context: Context) -> UIScreenEdgePanGestureRecognizer {
-        let edge = UIScreenEdgePanGestureRecognizer()
-        edge.edges = .left
-        return edge
+
+    final class Coordinator: NSObject, UIGestureRecognizerDelegate {
+        func gestureRecognizer(_ recognizer: UIGestureRecognizer, shouldReceive touch: UITouch) -> Bool {
+            touch.location(in: recognizer.view).x <= 24
+        }
+
+        func gestureRecognizerShouldBegin(_ recognizer: UIGestureRecognizer) -> Bool {
+            guard let pan = recognizer as? UIPanGestureRecognizer else { return false }
+            let velocity = pan.velocity(in: pan.view)
+            return velocity.x > abs(velocity.y)
+        }
     }
-    func handleUIGestureRecognizerAction(_ recognizer: UIScreenEdgePanGestureRecognizer, context: Context) {
-        if recognizer.state == .ended, recognizer.translation(in: recognizer.view).x > 52 { close() }
+
+    func makeCoordinator(converter: CoordinateSpaceConverter) -> Coordinator { Coordinator() }
+
+    func makeUIGestureRecognizer(context: Context) -> UIPanGestureRecognizer {
+        let pan = UIPanGestureRecognizer()
+        pan.maximumNumberOfTouches = 1
+        pan.delegate = context.coordinator
+        return pan
+    }
+
+    func handleUIGestureRecognizerAction(_ pan: UIPanGestureRecognizer, context: Context) {
+        guard pan.state == .ended else { return }
+        let delta = pan.translation(in: pan.view)
+        if delta.x > max(52, abs(delta.y)) { close() }
     }
 }
