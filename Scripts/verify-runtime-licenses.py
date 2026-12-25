@@ -58,7 +58,10 @@ def verify(root=ROOT, bundle=None):
     framework = root / "Vendor/Frameworks/IllucetAria2.xcframework"
     if framework.is_dir():
         provenance = json.loads((framework / "Provenance.json").read_text())
-        if provenance["version"] != aria["version"] or provenance["sourceSHA256"] != aria["source"]["sha256"]:
+        support = json.loads((root / "Config/NativeSupportSources.json").read_text())
+        openssl = next(s for s in support if s["archive"].startswith("openssl-"))
+        if (provenance["version"] != aria["version"] or provenance["sourceSHA256"] != aria["source"]["sha256"]
+                or provenance["openSSLSHA256"] != openssl["sha256"]):
             raise ValueError("aria2 provenance changed")
         for name, digest in provenance["libraries"].items():
             if hashlib.sha256((framework / name).read_bytes()).hexdigest() != digest:

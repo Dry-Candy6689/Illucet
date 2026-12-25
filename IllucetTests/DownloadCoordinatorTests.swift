@@ -189,6 +189,8 @@ struct DownloadCoordinatorTests {
                 retainedBase = try await harness.interruptSponsorBlockForProof(job.id, continuation: continuation)
             } else { retainedBase = nil }
             let terminal = try await harness.waitForTerminalJob(job.id)
+            let selected = metadata.formats.filter { terminal.selectedFormatIDs.contains($0.formatID) }
+            print("Authorized sample codecs: \(selected.map { $0.videoCodec ?? $0.audioCodec ?? "unknown" })")
             if checksThumbnail {
                 #expect(terminal.outputProbe?.streams.contains { $0.disposition.attachedPicture } == true)
             }

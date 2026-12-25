@@ -51,7 +51,8 @@ env DEVELOPER_DIR="${DEVELOPER_DIR}" \
     -destination 'generic/platform=iOS Simulator' \
     -derivedDataPath "${SIMULATOR_DERIVED_DATA}" \
     DEVELOPMENT_TEAM='' \
-    CODE_SIGNING_ALLOWED=NO \
+    CODE_SIGNING_ALLOWED=YES \
+    CODE_SIGN_IDENTITY=- \
     ARCHS=arm64 \
     ONLY_ACTIVE_ARCH=YES \
     build 2>&1 | tee "${SIMULATOR_LOG}"
@@ -59,6 +60,14 @@ env DEVELOPER_DIR="${DEVELOPER_DIR}" \
 SIMULATOR_APP="${SIMULATOR_DERIVED_DATA}/Build/Products/Release-iphonesimulator/Illucet.app"
 if [[ ! -x "${SIMULATOR_APP}/Illucet" ]]; then
     echo "Expected simulator application was not produced at ${SIMULATOR_APP}" >&2
+    exit 1
+fi
+
+# The simulator bridges Keychain requests using the app identifier in the
+# Mach-O entitlements section. A linker-only signature omits that section.
+if ! codesign -dv "$SIMULATOR_APP" 2>&1 | grep -Fx 'Signature=adhoc' >/dev/null ||
+   ! xcrun otool -l "$SIMULATOR_APP/Illucet" | grep -F 'sectname __entitlements' >/dev/null; then
+    echo "Simulator app must be ad-hoc signed with simulated entitlements for Keychain access." >&2
     exit 1
 fi
 
@@ -91,7 +100,8 @@ cp "${PROJECT_DIR}/docs/Signing.md" "${OUTPUT_DIR}/Signing.md"
 cp "${PROJECT_DIR}/docs/KnownLimitations.md" "${OUTPUT_DIR}/KnownLimitations.md"
 cp "${PROJECT_DIR}/docs/ThirdPartyNotices.txt" "${OUTPUT_DIR}/ThirdPartyNotices.txt"
 cp "${PROJECT_DIR}/LICENSE" "${OUTPUT_DIR}/LICENSE"
-python3 "${PROJECT_DIR}/Scripts/verify-public-package.py" "${OUTPUT_DIR}/Illucet.ipa"
+python3 "${PROJECT_DIR}/Scripts/verify-public-package.py" \
+    "${OUTPUT_DIR}/Illucet.ipa" "${OUTPUT_DIR}/Illucet-Simulator.app.zip"
 
 (
     cd "${OUTPUT_DIR}"

@@ -66,6 +66,7 @@ struct FFmpegStage0Stream: Codable, Sendable {
     let height: Int
     let frameRate: Double
     let sampleRate: Int
+    var activeAACBitRate: Int64? = nil
     let channels: Int
     let channelLayout: String
     var pixelFormat: String? = nil

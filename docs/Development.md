@@ -31,12 +31,26 @@ This checks documentation links, generated dependency expectations, Python-packa
 integrity and Python unit tests. Native frameworks are restored separately as
 explained in [BuildFromScratch](BuildFromScratch.md).
 
+For a focused offline check on an available iOS simulator, run
+
+```sh
+DEVELOPER_DIR=/Applications/Xcode.app/Contents/Developer ILLUCET_SIMULATOR_ID=<simulator-uuid> Scripts/verify.sh quick
+```
+
+The first run builds the app. Repeat runs reuse Xcode's build cache. Set
+`ILLUCET_DERIVED_DATA_PATH` to reuse a specific scratch directory. The quick
+suite checks audio seeks and silence, video selection, clean and damaged
+cuts, cancellation, subtitle timing, upload options, thumbnail handling,
+automatic captions, storage scans and repeated settings edits. It
+requires every selected test to pass. Run `simulator` for the full offline
+suite and static checks. Live and UI tests stay separate.
+
 ## aria2 transfer engine
 
 `python3 Scripts/build-aria2-ios.py --if-needed` builds pinned, unmodified aria2
 and OpenSSL for device and both Simulator architectures. `Config/Aria2.json`
-records its source digest. The older pinned runtime archive rebuilds this component
-after restore; new runtime packages include it. Native source packages include
+records its source digest. The runtime archive includes this component and
+restoration checks the source, OpenSSL and build recipe. Native source packages include
 aria2's exact archive and the build recipe.
 
 `Aria2DownloadTests` uses loopback fixtures with the real embedded library for
@@ -49,6 +63,60 @@ System Share Sheet tests use fixture extraction and check
 queue admission separately from actual transfer execution.
 
 ## Simulator regression
+
+`YouTubeUploadTests` runs offline with generated movies, injected OAuth and
+resumable responses, plus an actual background URLSession against loopback.
+`WatchTests` covers identity, local ranking, playback, day and category filters,
+the queue and playlists, separate download settings and Google API reads and
+writes with fake responses. `WatchHistoryArchiveTests` covers multiple pages,
+profile isolation, malformed input and recency when merging. The Flow UI tests
+cover Files export and import, switching bars, channels, profile access, search,
+progress strips and resuming, landscape, two-finger gestures, the movable player,
+separate player defaults, download overrides and skip prompts with Undo.
+They also check that Exit stays tappable during the entry animation at large
+text sizes and that scrolling comments keeps the same Short selected. Segment
+examples run offline without contacting SponsorBlock.
+`WatchAndUploadUITests` uses isolated previews for normal UI runs. Picker tests
+require `ILLUCET_PICKER_FIXTURE=1` in the UI runner, an isolated simulator with
+one three-second video in Photos and `Illucet-sample.mp4` in On My iPhone.
+The same runner flag enables `BackgroundUploadUITests` on a simulator. This
+test asks for local notification permission, sends a generated movie to a
+loopback receiver that waits for Home and taps the iOS banner. Only the
+receiver's receipt is synthetic. No Google account or upload service is used.
+
+Each live command below requires separate explicit authorization. Run only the
+approved command on a dedicated simulator. None signs in, uploads or changes an account.
+
+- `watch-live` checks the Big Buck Bunny preview, search, full playback, a 2×
+  hold, lock and unlock, speed restoration, landscape, seeking and resume near 1:28. It also
+  visits the Home Screen to observe automatic Picture in Picture and checks
+  background progress with audio enabled. Screen lock needs a device check.
+- `search-live` checks guest suggestions, creator matches, search filters and Shorts shelves for MKBHD and Mrwhosetheboss.
+- `shorts-live` prepares three public Shorts from MKBHD search results and checks the paused buffers without playing them.
+- `watch-stream-live` checks native playback of that film without the UI. It reports lookup time, first-frame timing before and after buffering, the offered resolution and playback dimensions.
+- `feed-live` requests guest results, public thumbnails and muted previews,
+  checks CC when a track is available, tests pull-to-refresh, expands and
+  collapses the movie by swiping and reads comments and replies on Big Buck Bunny
+  (`YE7VzlLtp-4`) and a National Geographic Short (`NhM-Y89s8yo`). For a
+  compatible Short it checks hold gestures, description, options, clearing the
+  screen and a paused player after leaving the app.
+  The extra `ILLUCET_CHANNEL_LIVE=1` opt-in includes Blender’s public channel.
+- `channel-live` checks public Veritasium channel pages, sort choices,
+  playlist contents, posts and thumbnails without additional playback.
+- `watch-download-live` downloads that Blender film as a guest via Flow's
+  capped MP4 preset with temporary storage. It checks the playable file, streams,
+  untouched draft, original artwork, metadata and limits on public top comments
+  and replies. It never opts in to dislike estimates or SponsorBlock.
+
+```sh
+DEVELOPER_DIR=/Applications/Xcode.app/Contents/Developer ILLUCET_SIMULATOR_ID=<simulator-uuid> ILLUCET_WATCH_LIVE=1 Scripts/verify.sh watch-live
+DEVELOPER_DIR=/Applications/Xcode.app/Contents/Developer ILLUCET_SIMULATOR_ID=<simulator-uuid> ILLUCET_WATCH_STREAM_LIVE=1 Scripts/verify.sh watch-stream-live
+DEVELOPER_DIR=/Applications/Xcode.app/Contents/Developer ILLUCET_SIMULATOR_ID=<simulator-uuid> ILLUCET_SEARCH_LIVE=1 Scripts/verify.sh search-live
+DEVELOPER_DIR=/Applications/Xcode.app/Contents/Developer ILLUCET_SIMULATOR_ID=<simulator-uuid> ILLUCET_SHORTS_LIVE=1 Scripts/verify.sh shorts-live
+DEVELOPER_DIR=/Applications/Xcode.app/Contents/Developer ILLUCET_SIMULATOR_ID=<simulator-uuid> ILLUCET_FEED_LIVE=1 Scripts/verify.sh feed-live
+DEVELOPER_DIR=/Applications/Xcode.app/Contents/Developer ILLUCET_SIMULATOR_ID=<simulator-uuid> ILLUCET_CHANNEL_PAGES_LIVE=1 Scripts/verify.sh channel-live
+DEVELOPER_DIR=/Applications/Xcode.app/Contents/Developer ILLUCET_SIMULATOR_ID=<simulator-uuid> ILLUCET_WATCH_DOWNLOAD_LIVE=1 Scripts/verify.sh watch-download-live
+```
 
 The opt-in Reddit connection probes in `EmbeddedRuntimeTests` require
 `TEST_RUNNER_ILLUCET_REDDIT_LIVE=1`. They compare native networking with an isolated
@@ -217,12 +285,12 @@ its contract tests; never loosen the version/proof checks to make an update pass
 `Config/Dependencies.sh` records a `stable`, `nightly`, or `pinned` extractor build
 profile. Every profile selects an exact release, never a moving `latest` alias.
 Stable requires `YYYY.MM.DD`; Nightly requires `YYYY.MM.DD.BUILD`; Pinned accepts
-either. The current bundled Nightly is pinned to `2026.11.04.232659`.
+either. The current bundled Nightly is pinned to `2026.12.22.232701`.
 
 Preview a complete config without changing files:
 
 ```sh
-python3 Scripts/select-extractor-profile.py --profile nightly --version 2026.11.04.232659
+python3 Scripts/select-extractor-profile.py --profile nightly --version 2026.12.22.232701
 ```
 
 Use `--profile stable` or `--profile nightly` with an explicit matching release to
@@ -288,7 +356,7 @@ See [Signing](Signing.md). Keep credentials and profiles in ignored local config
 
 ## Evidence
 
-Keep build logs, screenshots, xcresult bundles and device receipts outside the repository. Report the source revision, executed test counts, runtime and outcome. Zero tests is not a pass; label unrun physical and live checks explicitly.
+Keep build logs, raw test captures, xcresult bundles and device receipts outside the repository. Only include reviewed guest screenshots selected for publication in `docs/screenshots`. Report the source revision, executed test counts, runtime and outcome. Label unrun physical and live checks explicitly.
 
 Before publishing, run `Scripts/verify-public-package.py --source` and scan every distributed payload. A private `--forbid-file` can add owner-specific identifiers without committing those identifiers. Inspect retained imagery separately. Upstream attribution is public provenance, not personal application data.
 
@@ -380,6 +448,8 @@ and extension privacy declarations, version, build, minimum OS, size and SHA-256
 The IPA link inside the feed names the exact tag. The public URL in the README
 follows GitHub's latest release, so each verified release updates the feed at the
 same URL. Keep dependency-only runtime releases out of GitHub's latest slot.
+
+Use `docs/releases/VERSION.json` for short store copy, device-specific screenshot names and pinned earlier versions. Check the size and SHA-256 of each previous IPA against the existing public asset. The publisher reads PNG dimensions from `docs/screenshots/MAJOR.MINOR`, links to the release tag and places the new version first. It verifies the uploaded source before marking the app release as latest.
 
 For a read-only check, use `python3 Scripts/publish-release.py --repo OWNER/REPO
 --tag vVERSION --expected-sha COMMIT --verify-existing`, with the full commit SHA

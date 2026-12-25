@@ -96,6 +96,7 @@ final class IllucetAppModel: ObservableObject {
     @Published var activeQuickStartPreset: QuickStartPreset?
     @Published var firstRunState = FirstRunState.initial
     @Published var settings = AppSettings.defaults
+    var lastAppliedSettings: AppSettings?
     @Published var storage = StorageSnapshot.empty
     @Published var isClearingDiagnostics = false
     @Published var didClearDiagnostics = false
@@ -152,6 +153,24 @@ final class IllucetAppModel: ObservableObject {
     let exporter: ExportManager
     let updateService: ExtractorUpdateService
     let notifications: UserNotificationService
+    lazy var uploads = UploadCoordinator(notifications: notifications, fixture: fixtureMode)
+    lazy var watchAccount = YouTubeAuthorization(.watch, storage: fixtureMode ? PreviewAccountStorage() : nil)
+    lazy var watchLibrary = WatchLibrary(preferences: watchPreferences, fixture: fixtureMode,
+        historyDirectory: fixtureMode ? nil : URL.applicationSupportDirectory.appending(path: "Illucet/Watch"),
+        account: watchAccount)
+    lazy var watchBreaks: WatchBreakSession = {
+        let session = WatchBreakSession(preferences: watchPreferences)
+        #if DEBUG
+        let arguments = ProcessInfo.processInfo.arguments
+        if fixtureMode, arguments.contains("--ui-watch-break-soon") {
+            session.prepareUITest(hide: arguments.contains("--ui-hide-recommendations"))
+        }
+        #endif
+        return session
+    }()
+    let watchOffline: WatchOfflineStore
+    @Published var offlineRevision = 0
+    let watchPreferences: UserDefaults
     let liveActivityController = LiveActivityController()
     let coordinator: DownloadCoordinator
     let batchController: DownloadBatchController
@@ -193,6 +212,8 @@ final class IllucetAppModel: ObservableObject {
         persistence: IllucetPersistence? = nil,
         fixtureModeOverride: Bool? = nil,
         storageManager: StorageManager? = nil,
+        exporter: ExportManager = ExportManager(),
+        streamDownloader: StreamDownloadService? = nil,
         storageSnapshot: (@Sendable () async -> StorageSnapshot)? = nil,
         outputResolver: SavedOutputResolver = .init()
     ) {
@@ -201,6 +222,14 @@ final class IllucetAppModel: ObservableObject {
             override: fixtureModeOverride
         )
         self.fixtureMode = fixtureMode
+        if fixtureMode, let preferences = UserDefaults(suiteName: "IllucetWatchFixtures") {
+            if ProcessInfo.processInfo.arguments.contains("--ui-polish-reset") {
+                preferences.removePersistentDomain(forName: "IllucetWatchFixtures")
+            }
+            watchPreferences = preferences
+        } else {
+            watchPreferences = .standard
+        }
         self.outputResolver = outputResolver
         let activeDiagnostics = DiagnosticStore()
         diagnostics = activeDiagnostics
@@ -229,8 +258,9 @@ final class IllucetAppModel: ObservableObject {
         self.persistence = persistence ?? IllucetPersistence()
         let activeStorage = storageManager ?? StorageManager()
         self.storageManager = activeStorage
+        watchOffline = WatchOfflineStore(folder: activeStorage.applicationSupportURL.appending(path: "Watch/Downloads"))
         storageSnapshotProvider = storageSnapshot ?? { await activeStorage.snapshot() }
-        exporter = ExportManager()
+        self.exporter = exporter
         batchPackageService = BatchPackageService(exporter: exporter)
         updateService = ExtractorUpdateService()
         notifications = UserNotificationService(foregroundCompletionTime: {
@@ -242,7 +272,7 @@ final class IllucetAppModel: ObservableObject {
                     detail: "job=\(jobID); attempt=\(attempt); state=\(status.state.rawValue); reason=\(status.reason?.rawValue ?? "none"); finishingTime=\(status.hasFinishingTime); requested=\(status.requestedAt?.timeIntervalSince1970 ?? 0); changed=\(status.updatedAt.timeIntervalSince1970)")
             }
         }
-        let downloader = StreamDownloadService(fragmentResumeEvent: { jobID, _, reason in
+        let downloader = streamDownloader ?? StreamDownloadService(fragmentResumeEvent: { jobID, _, reason in
             Task {
                 await activeDiagnostics.record(.info, subsystem: "downloads",
                     event: "fragment_resume_restart", detail: "job=\(jobID); reason=\(reason.rawValue)")

@@ -1,5 +1,19 @@
 # Known limitations
 
+- [YouTube Upload and Flow](YouTube.md) use optional, independent Google
+  OAuth clients. Upload needs a channel and quota. Public and unlisted link
+  previews can lag while YouTube processes a video. Force-quitting cancels
+  background transfers. A partially uploaded movie and its retry suffix may
+  need up to two local copies until the upload finishes.
+- Native playback depends on an available compatible public stream. Resolution
+  and captions vary. An unsupported source can open in the official embedded
+  player, with YouTube's controls and restrictions. Picture in Picture and
+  background listening are for native long-form playback only. Some videos
+  require opening YouTube. For you is a local mix. Google Home, watch progress and recommendation
+  feedback do not sync. The Shorts and channel filters need positive identification.
+  Comments are a bounded public sample. Posting a top-level comment needs Flow sign-in with actions enabled. Use YouTube to write replies.
+  YouTube account actions need a separate optional permission. Ratings are personal.
+
 - Recognized multi-site links still depend on upstream extractors, service changes,
   geography and legitimate session access. A recognized link is not a guarantee
   that a particular post can be downloaded. New-site profile/board scraping and

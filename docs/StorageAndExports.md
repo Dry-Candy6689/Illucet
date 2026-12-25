@@ -31,12 +31,15 @@ unchanged. Unknown legacy locations cannot be redirected by matching a basename.
 Missing files and lost authorization have distinct messages; failed deletion keeps
 the record for recovery. Photos library items are not deleted.
 
-Storage counts logical sizes of owned regular files, including hidden range parts
-and package contents, without following links. Active/recoverable/quarantined job
-cleanup protection is retained. Publication acknowledgements and History updates
-request a refresh; Settings entry also measures usage. Newer scan generations win,
-and an unmeasured/updating root summary says Calculating/Updating instead of zero.
-The independent OS capacity query still drives preflight.
+Startup and download preflight query free space directly. Settings and Storage
+share an in-progress scan or a result less than ten seconds old. Publication,
+History updates, cleanup and manual refresh bypass that reuse. Newer scans take
+precedence. While the first result is pending the interface shows Calculating.
+
+One walk of each root supplies the folder totals, media total and breakdown.
+Storage counts logical sizes of regular files, including hidden range parts and
+package contents, without following links. Cleanup protects active, recoverable
+and quarantined jobs.
 
 Storage shows Documents, temporary files and free space without expandable inventories.
 **Delete Illucet files** explicitly removes Downloads and other files in the app's
@@ -81,8 +84,8 @@ Subtitles Only remains an early media-free route that bypasses media resolution/
 
 Reviewed C3A implementation uses:
 
-- `fastStructural` verification for ordinary downloaded sources and no-reencode outputs;
-- `boundedStrong` structural/tail plus representative decoded-window verification for material rewrites;
+- `fastStructural` verification for ordinary downloaded sources and unedited copies
+- `boundedStrong` structural and tail checks plus short decoding checks for rewrites and both manual trim modes
 - explicit `strongFullDecode` only for developer/runtime-proof/test/diagnostic use.
 
 Reliable exact transferred-byte mismatches fail before processing where the expectation is trustworthy, and verified processing results are reused instead of redundant equivalent probing.

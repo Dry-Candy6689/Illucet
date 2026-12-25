@@ -16,7 +16,7 @@ import uuid
 from collections import OrderedDict
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass
-from datetime import datetime
+from datetime import datetime, timezone
 from typing import Any
 from urllib.parse import parse_qs, urljoin, urlsplit, urlunsplit
 from urllib.error import HTTPError as UrllibHTTPError
@@ -1496,6 +1496,473 @@ def _playlist_options(
         }
     )
     return options
+
+
+def _watch_count(value: object) -> int | None:
+    return value if type(value) is int and 0 <= value < 2**63 else None
+
+
+def _watch_date(row: dict) -> str | None:
+    date = _upload_date(row.get("upload_date"))
+    timestamp = _finite_number(row.get("timestamp"))
+    if date:
+        return date + "T00:00:00Z"
+    if timestamp and 0 < timestamp < 4_102_444_800:
+        return datetime.fromtimestamp(timestamp, timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+    return None
+
+
+def _watch_avatar(url: object) -> str | None:
+    """Keep only the public channel picture ID. No arbitrary host or query."""
+    if not isinstance(url, str):
+        return None
+    match = re.fullmatch(
+        r"https://yt3\.(?:ggpht|googleusercontent)\.com/((?:ytc/)?[A-Za-z0-9_-]{8,300})"
+        r"(?:=s[0-9]{1,4}[A-Za-z0-9_-]{0,90})?", url)
+    return match[1] if match else None
+
+
+def _watch_artwork(ydl: YoutubeDL, *, search: bool, search_ie=None, discussion: list | None = None) -> dict[str, str]:
+    """Read channel images already on the public page, without making a
+    channel request per row. Scope the renderer hooks to this one extractor.
+    Only attach an image to the exact owner returned for that video.
+    """
+    pictures = {}
+    if not isinstance(ydl, YoutubeDL):
+        return pictures
+    from yt_dlp.extractor.youtube import YoutubeSearchIE, YoutubeIE
+    from yt_dlp.utils import traverse_obj
+
+    def record(channel, urls):
+        if not isinstance(channel, str) or not re.fullmatch(r"UC[0-9A-Za-z_-]{22}", channel):
+            return
+        for url in urls:
+            if picture := _watch_avatar(url):
+                pictures[channel] = picture
+                return
+
+    if search:
+        base = search_ie or YoutubeSearchIE
+
+        class WatchSearch(base):
+            @classmethod
+            def ie_key(cls):
+                return base.ie_key()
+
+            def _extract_video(self, renderer, *args, **kwargs):
+                video = super()._extract_video(renderer, *args, **kwargs)
+                if isinstance(video, dict):
+                    images = traverse_obj(renderer, (
+                        "channelThumbnailSupportedRenderers", "channelThumbnailWithLinkRenderer",
+                        "thumbnail", "thumbnails", ..., "url"), (
+                        "avatar", "decoratedAvatarViewModel", "avatar", "avatarViewModel",
+                        "image", "sources", ..., "url"))
+                    record(video.get("channel_id"), images or [])
+                return video
+
+        ydl.add_info_extractor(WatchSearch())
+    else:
+        class WatchDetails(YoutubeIE):
+            @classmethod
+            def ie_key(cls):
+                return YoutubeIE.ie_key()
+
+            def _download_initial_data(self, *args, **kwargs):
+                initial = super()._download_initial_data(*args, **kwargs)
+                if discussion is not None:
+                    # Only the public comment section is needed for yt-dlp's next
+                    # request. Never hold the player, page, config or session.
+                    for section in traverse_obj(initial, (
+                            "contents", "twoColumnWatchNextResults", "results", "results",
+                            "contents", ..., "itemSectionRenderer", {dict})) or []:
+                        if (section.get("sectionIdentifier") == "comment-item-section"
+                                and self._extract_continuation(section)
+                                and len(json.dumps(section)) <= 16_384):
+                            discussion[:] = [{"itemSectionRenderer": section}]
+                            break
+                owner = traverse_obj(initial, (
+                    "contents", "twoColumnWatchNextResults", "results", "results", "contents", ...,
+                    "videoSecondaryInfoRenderer", "owner", "videoOwnerRenderer"), get_all=False)
+                record(traverse_obj(owner, ("navigationEndpoint", "browseEndpoint", "browseId")),
+                       traverse_obj(owner, ("thumbnail", "thumbnails", ..., "url")) or [])
+                return initial
+
+        ydl.add_info_extractor(WatchDetails())
+    return pictures
+
+
+def _watch_video(row: dict, pictures: dict[str, str] | None = None) -> dict | None:
+    video_id = row.get("id")
+    title = _redact_text(row.get("title"), maximum=512)
+    if (not isinstance(video_id, str) or not _VIDEO_ID.fullmatch(video_id)
+            or not title or len(title.encode()) > 512 or row.get("ie_key") not in (None, "Youtube")
+            or _playlist_availability(row, video_id=video_id, title=title) != "available"):
+        return None
+    creator = _redact_text(row.get("channel") or row.get("uploader"), maximum=512)
+    duration = _finite_number(row.get("duration"))
+    result = {
+        "id": video_id, "title": title,
+        "creator": creator if creator and len(creator.encode()) <= 512 else None,
+        "duration": duration if duration is not None and duration >= 0 else None,
+        "isShort": row.get("is_short") is True or any(
+            isinstance(row.get(key), str) and f"/shorts/{video_id}" in row[key]
+            for key in ("url", "webpage_url")
+        ),
+    }
+    handle = row.get("uploader_id")
+    channel = row.get("channel_id")
+    # Only keep a small content label for offline history filters. Do not
+    # persist the raw extractor categories or attach arbitrary metadata.
+    categories = row.get("categories")
+    if row.get("media_type") == "podcast" or re.search(r"\bpodcasts?\b", title, re.I):
+        result["genre"] = "podcast"
+    elif (isinstance(categories, list) and "Music" in categories) or row.get("track"):
+        result["genre"] = "music"
+    if isinstance(handle, str) and re.fullmatch(r"@[\w.\-·]{1,80}", handle):
+        result["handle"] = handle
+    if isinstance(channel, str) and re.fullmatch(r"UC[0-9A-Za-z_-]{22}", channel):
+        result["channelID"] = channel
+        if pictures and channel in pictures:
+            result["avatarID"] = pictures[channel]
+    if (views := _watch_count(row.get("view_count"))) is not None:
+        result["views"] = views
+    if date := _watch_date(row):
+        result["publishedAt"] = date
+    # Carry only the public rendition name. Never pass a thumbnail URL,
+    # query, authentication material or transport dictionary into history.
+    if result["isShort"] and isinstance(row.get("thumbnails"), list):
+        for image in row["thumbnails"][:10]:
+            if not isinstance(image, dict) or not isinstance(image.get("url"), str):
+                continue
+            match = re.fullmatch(
+                rf"https://i\.ytimg\.com/(?:vi|vi_webp)/{video_id}/(oar[1-3]|oardefault|sardefault)\.(?:jpg|webp)(?:\?.*)?",
+                image["url"])
+            if match:
+                result["portrait"] = match[1]
+                break
+    return result
+
+
+def _watch_check_tls() -> None:
+    if (ytdlp_dependencies.certifi is None or ytdlp_dependencies.certifi.where() != certifi.where()
+            or not os.path.isfile(certifi.where())):
+        raise SafeExtractionFailure("tls_configuration_failed", "The bundled TLS certificate store is unavailable.")
+
+
+def watch_search(
+    request: dict[str, Any], *, ydl_factory: Callable[[dict[str, object]], object] = YoutubeDL,
+) -> list[dict[str, object]]:
+    """Guest-only flat search. No transport fields or download sessions cross this boundary."""
+    query = request.get("query")
+    page = request.get("page", 0)
+    shorts = request.get("shorts", False)
+    if (set(request) - {"action", "query", "page", "shorts"} or not isinstance(query, str)
+            or not query.strip() or not query.isprintable() or "://" in query or len(query.encode()) > 300
+            or type(shorts) is not bool or (shorts and not re.fullmatch(r"[a-zA-Z0-9_]{1,48}", query))
+            or type(page) is not int or not 0 <= page < 5):
+        raise SafeExtractionFailure("invalid_request", "Enter a shorter YouTube search.")
+    _watch_check_tls()
+    _checkpoint()
+    logger = _SafeLogger(capture_access_failure=True)
+    limit = 12 if shorts else 20
+    options = _playlist_options(logger, maximum_entries=limit)
+    options.setdefault("extractor_args", {}).setdefault("youtubetab", {})["approximate_date"] = ["true"]
+    options.update(allowed_extractors=["youtube:tab" if shorts else "youtube:search", "youtube"], playliststart=page * limit + 1,
+                   playlistend=(page + 1) * limit, ignoreerrors=False)
+    url = (f"https://www.youtube.com/hashtag/{query}/shorts" if shorts
+           else f"ytsearch{(page + 1) * limit}:{query.strip()}")
+    with ydl_factory(options) as ydl:
+        pictures = _watch_artwork(ydl, search=True) if not shorts else {}
+        info = ydl.extract_info(url, download=False)
+    if not isinstance(info, dict):
+        raise logger.access_failure or SafeExtractionFailure("search_failed", "YouTube search is unavailable.")
+    rows, _ = _bounded_playlist_entries(info.get("entries"), maximum_entries=limit)
+    result = []
+    seen = set()
+    for row in rows:
+        if not isinstance(row, dict):
+            continue
+        video = _watch_video(row, pictures)
+        if not video or video["id"] in seen or (shorts and not video["isShort"]):
+            continue
+        seen.add(video["id"])
+        result.append(video)
+    return result
+
+
+def _watch_text(value: object, maximum: int) -> str | None:
+    if not isinstance(value, str):
+        return None
+    shortened = value[:maximum].encode("utf-8")[:maximum].decode("utf-8", errors="ignore")
+    return _redact_text(shortened, maximum=maximum)
+
+
+def _watch_comments(rows: object, limit: int) -> list[dict]:
+    # Only in-memory plain text is returned. Drop URLs, avatars, attachments,
+    # duplicate entries and replies whose parent isn't in this response.
+    if not isinstance(rows, (tuple, list)):
+        return []
+    result = []
+    seen = set()
+    for row in rows[:limit]:
+        _checkpoint()
+        if not isinstance(row, dict):
+            continue
+        key = row.get("id")
+        parent = row.get("parent")
+        text = _watch_text(row.get("text"), 6_000)
+        if (not text or not isinstance(key, str) or not re.fullmatch(r"[a-zA-Z0-9_.\-]{1,200}", key)
+                or key in seen or (parent not in ("root", None) and (not isinstance(parent, str) or parent not in seen))):
+            continue
+        seen.add(key)
+        result.append({
+            "id": key, "parent": None if parent == "root" else parent,
+            "author": _watch_text(row.get("author"), 400) or "YouTube viewer",
+            "avatarID": _watch_avatar(row.get("author_thumbnail")),
+            "text": text, "likes": _watch_count(row.get("like_count")),
+            "publishedAt": _watch_date(row),
+            "creator": row.get("author_is_uploader") is True,
+            "pinned": row.get("is_pinned") is True,
+        })
+    return result
+
+
+def _watch_caption(info: dict, video_id: str, language: str) -> str | None:
+    """Pick a published VTT track for this exact video. Never synthesize a URL."""
+    candidates = []
+    for automatic, key in enumerate(("subtitles", "automatic_captions")):
+        tracks = info.get(key)
+        if not isinstance(tracks, dict):
+            continue
+        for code, formats in tracks.items():
+            if not isinstance(code, str) or not isinstance(formats, list) or code == "live_chat":
+                continue
+            for item in formats:
+                if not isinstance(item, dict) or item.get("ext") != "vtt":
+                    continue
+                url = _safe_subtitle_url(item.get("url"))
+                if not url or len(url.encode()) > 4096:
+                    continue
+                parts = urlsplit(url)
+                query = parse_qs(parts.query, keep_blank_values=True)
+                if (parts.hostname not in ("www.youtube.com", "youtube.com") or parts.port not in (None, 443)
+                        or parts.path != "/api/timedtext" or parts.fragment or query.get("v") != [video_id]
+                        or query.get("fmt") != ["vtt"] or "tlang" in query):
+                    continue
+                matches = code.lower().split("-")[0] == language
+                candidates.append(((not matches, automatic), url))
+                break
+    return min(candidates, key=lambda pair: pair[0])[1] if candidates else None
+
+
+def _watch_resolution(item: dict) -> int:
+    """Use the short edge for portrait clips, e.g. 1080 x 1920 is 1080p."""
+    width, height = item.get("width"), item.get("height")
+    if type(height) is not int or not 144 <= height <= 8192:
+        return 0
+    if width is None:
+        return height if height <= 1080 else 0
+    if type(width) is not int or not 144 <= width <= 8192:
+        return 0
+    edge = min(width, height)
+    return edge if edge <= 2160 else 0
+
+
+def _watch_adaptive_sources(formats: list[dict]) -> list[dict]:
+    """Give AVPlayer the original multivariant playlist for split HLS audio.
+
+    A video-only rendition would play silently. Require its audio sibling on
+    the very same validated master. Never splice URLs or combine manifests.
+    """
+    groups = {}
+    invalid = set()
+    for item in formats:
+        if item.get("protocol") not in ("m3u8", "m3u8_native") or not item.get("manifest_url"):
+            continue
+        try:
+            master = _resolved_media_url(item["manifest_url"])
+        except SafeExtractionFailure:
+            continue
+        if (item.get("has_drm") not in (None, False) or item.get("is_from_start")
+                or item.get("preference") == -10 or item.get("request_data") or item.get("cookies")
+                or item.get("hls_aes") is not None or item.get("impersonate") is not None
+                or item.get("extra_param_to_segment_url") or item.get("extra_param_to_key_url")
+                or item.get("hls_media_playlist_data") is not None):
+            invalid.add(master)
+            continue
+        try:
+            _resolved_media_url(item.get("url"))
+            deadline = _availability_deadline(item.get("available_at"))
+        except SafeExtractionFailure:
+            invalid.add(master)
+            continue
+        group = groups.setdefault(master, {"audio": False, "height": 0, "availableAt": None})
+        if deadline is not None:
+            group["availableAt"] = max(deadline, group["availableAt"] or 0)
+        if item.get("vcodec") == "none" and item.get("acodec") != "none":
+            group["audio"] = True
+        height = _watch_resolution(item)
+        if (item.get("ext") == "mp4" and height
+                and str(item.get("vcodec")).lower().startswith(("avc1", "h264", "hvc1", "hev1"))):
+            group["height"] = max(height, group["height"])
+    return [{"url": master, "height": group["height"], "hls": True, "availableAt": group["availableAt"]}
+            for master, group in groups.items() if master not in invalid and group["height"] and group["audio"]]
+
+
+# The bridge runs one request at a time. A single, short-lived handoff
+# lets opening a video use the public page already read during playback.
+_watch_discussion: tuple[float, dict, list] | None = None
+
+
+def _watch_summary(raw: dict, video: dict) -> dict:
+    return {
+        "video": video, "likes": _watch_count(raw.get("like_count")),
+        "commentCount": _watch_count(raw.get("comment_count")),
+        "description": _watch_text(raw.get("description"), 15_000),
+        "chapters": _sanitize_chapters(raw.get("chapters"))[:500],
+        "comments": [], "commentsAvailable": False,
+    }
+
+
+def watch_stream(
+    request: dict[str, Any], *, ydl_factory: Callable = YoutubeDL,
+) -> dict[str, object]:
+    """Ephemeral playback only. Never include transport in the video page or history."""
+    video_id = request.get("id")
+    language = request.get("language", "en")
+    if (set(request) - {"action", "id", "language"} or not isinstance(video_id, str) or not _VIDEO_ID.fullmatch(video_id)
+            or not isinstance(language, str) or not re.fullmatch("[a-z]{2,3}", language)):
+        raise SafeExtractionFailure("invalid_request", "Choose a YouTube video.")
+    _watch_check_tls()
+    _checkpoint()
+    global _watch_discussion
+    _watch_discussion = None
+    discussion = []
+    options = _options(_SafeLogger(capture_access_failure=True))
+    options.update(socket_timeout=8, extractor_retries=0, getcomments=False)
+    # Watch only needs Apple-compatible media. Ask for the native HLS
+    # client from yt-dlp's default set instead of resolving desktop/TV
+    # renditions as well. Download extraction retains the full selection.
+    options.setdefault("extractor_args", {}).setdefault("youtube", {}).update(
+        player_client=["visionos"], skip=["dash", "translated_subs"])
+    with ydl_factory(options) as ydl:
+        pictures = _watch_artwork(ydl, search=False, discussion=discussion)
+        # Normal processing validates availability and fills in the transport
+        # protocol for progressive streams before we inspect the formats.
+        raw = ydl.extract_info(f"https://www.youtube.com/watch?v={video_id}", download=False)
+    _checkpoint()
+    if not isinstance(raw, dict) or raw.get("id") != video_id or raw.get("_type", "video") != "video":
+        raise SafeExtractionFailure("verification_mismatch", "This stream did not match the selected video.")
+    empty = {"id": video_id, "sources": []}
+    if (raw.get("availability") not in ("public", "unlisted") or raw.get("age_limit") not in (None, 0)
+            or raw.get("playable_in_embed") is False or raw.get("is_live") or raw.get("has_drm")
+            or raw.get("live_status") in ("is_upcoming", "post_live", "is_live") or raw.get("entries") is not None):
+        return empty
+    formats = raw.get("formats")
+    if not isinstance(formats, (list, tuple)) or len(formats) > _MAX_FORMATS:
+        return empty
+    formats = [row for row in formats if isinstance(row, dict)]
+    sources = _watch_adaptive_sources(formats)
+    for item in formats:
+        if (item.get("has_drm") or item.get("protocol") not in ("https", "m3u8", "m3u8_native")
+                or not str(item.get("vcodec", "")).lower().startswith(("avc1", "h264", "hvc1", "hev1"))
+                or not str(item.get("acodec", "")).lower().startswith(("mp4a", "aac"))
+                or item.get("ext") != "mp4" or item.get("preference") == -10):
+            continue
+        height = _watch_resolution(item)
+        if not height:
+            continue
+        try:
+            url = _resolved_media_url(item.get("url"))
+            deadline = _availability_deadline(item.get("available_at"))
+        except SafeExtractionFailure:
+            continue
+        sources.append({"url": url, "height": height, "hls": item["protocol"] != "https", "availableAt": deadline})
+    sources.sort(key=lambda item: item["height"], reverse=True)
+    # Keep a progressive fallback when a device cannot play the HLS source.
+    selected = sources[:1]
+    if selected and selected[0]["hls"]:
+        selected.extend([item for item in sources if not item["hls"]][:1])
+    if selected and (caption := _watch_caption(raw, video_id, language)):
+        for source in selected:
+            source["captionURL"] = caption
+    result = {"id": video_id, "sources": selected}
+    if selected and (video := _watch_video(raw, pictures)):
+        try:
+            summary = _watch_summary(raw, video)
+        except SafeExtractionFailure:
+            return result
+        if len(json.dumps(summary)) <= 256 * 1024:
+            result["summary"] = summary
+            if discussion:
+                _watch_discussion = (time.monotonic() + 45, summary, discussion)
+    return result
+
+
+def watch_details(
+    request: dict[str, Any], *, ydl_factory: Callable = YoutubeDL,
+) -> dict[str, object]:
+    """Bounded public video page. No cookies, file output, media download or persisted comments."""
+    video_id = request.get("id")
+    sort = request.get("sort", "top")
+    expanded = request.get("expanded", False)
+    offline = "topCount" in request or "replyCount" in request
+    parents, replies = request.get("topCount"), request.get("replyCount")
+    if offline and (sort != "top" or expanded or type(parents) is not int or parents not in (0, 10, 25, 50, 100)
+                    or type(replies) is not int or replies not in (0, 1, 3, 5)):
+        raise SafeExtractionFailure("invalid_request", "Choose a supported offline discussion size.")
+    if (set(request) - {"action", "id", "sort", "expanded", "topCount", "replyCount"} or not isinstance(video_id, str)
+            or not _VIDEO_ID.fullmatch(video_id) or sort not in ("top", "new") or type(expanded) is not bool):
+        raise SafeExtractionFailure("invalid_request", "Choose a YouTube video.")
+    _watch_check_tls()
+    _checkpoint()
+    limit = parents * (1 + replies) if offline else (60 if expanded else 24)
+    limits = ([limit, parents, parents * replies, replies, 2 if replies else 1] if offline
+              else [limit, limit * 2 // 3, limit // 3, 3, 2])
+    options = _options(_SafeLogger(capture_access_failure=True))
+    options.update(getcomments=limit > 0, ignore_no_formats_error=True, socket_timeout=10)
+    options.setdefault("extractor_args", {}).setdefault("youtube", {}).update(
+        comment_sort=[sort], max_comments=[str(value) for value in limits],
+        skip=["hls", "dash", "translated_subs"])
+    global _watch_discussion
+    pending, _watch_discussion = _watch_discussion, None
+    with ydl_factory(options) as ydl:
+        if pending and pending[0] > time.monotonic() and pending[1]["video"]["id"] == video_id:
+            if not limit:
+                return pending[1]
+            from yt_dlp.extractor.youtube import YoutubeIE
+            try:
+                extractor = YoutubeIE(ydl)
+                extractor.initialize()
+                # Use yt-dlp's normal comment reader with the new guest context.
+                read = extractor.extract_comments({}, video_id, pending[2], None)
+                rows = read().get("comments") if read else None
+                _checkpoint()
+                if isinstance(rows, list) and rows:
+                    return dict(pending[1], comments=_watch_comments(rows, limit), commentsAvailable=True)
+            except (DownloadError, ExtractorError, AttributeError, TypeError):
+                # Older or updated extractors may need a fresh page.
+                _checkpoint()
+        pictures = _watch_artwork(ydl, search=False)
+        raw = ydl.extract_info(f"https://www.youtube.com/watch?v={video_id}", download=False, process=False)
+        if (not isinstance(raw, dict) or raw.get("id") != video_id or raw.get("_type", "video") != "video"
+                or raw.get("entries") is not None or not (video := _watch_video(raw, pictures))):
+            raise SafeExtractionFailure("verification_mismatch", "The selected video is unavailable.")
+        # The post-extractor replaces comment_count with the number fetched.
+        # Preserve the channel's reported total before requesting the bounded sample.
+        summary = _watch_summary(raw, video)
+        _checkpoint()
+        if not limit:
+            return summary
+        try:
+            info = ydl.process_ie_result(raw, download=False)
+        except (DownloadError, ExtractorError):
+            info = None
+        _checkpoint()
+    if info is not None and info.get("id") != video_id:
+        raise SafeExtractionFailure("verification_mismatch", "The comments did not match the selected video.")
+    comments = (info or {}).get("comments")
+    return dict(summary, comments=_watch_comments(comments, limit), commentsAvailable=isinstance(comments, list))
 
 
 def extract_playlist(

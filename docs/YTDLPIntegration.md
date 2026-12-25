@@ -4,7 +4,7 @@
 SHA-256 hashes. `Scripts/sync-dependency-versions.py` generates Swift and Python
 runtime expectations; `--check` detects stale generated files. Package and runtime
 versions differ for nightlies, so both are pinned independently. Current runtime:
-yt-dlp 2026.11.04.232659, EJS 0.8.0, QuickJS-ng 0.18.0.
+yt-dlp 2026.12.22.232701, EJS 0.9.0, QuickJS-ng 0.19.0.
 
 ## Ownership
 

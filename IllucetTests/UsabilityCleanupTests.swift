@@ -4,6 +4,50 @@ import Testing
 
 struct UsabilityCleanupTests {
     @Test(arguments: [true, false])
+    func watchBarReservesEqualSpaceAndNeverShowsAnUploadButton(showShorts: Bool) {
+        let tabs = WatchTab.navigation(showShorts: showShorts)
+        #expect(tabs == (showShorts ? [.home, .shorts, .profile, .exit] : [.home, .profile, .exit]))
+        for rtl in [false, true] {
+            let metrics = FloatingTabMetrics(width: 340, rightToLeft: rtl, tabs: tabs)
+            #expect(metrics.sideWidth == metrics.middleWidth)
+            for (index, tab) in tabs.enumerated() {
+                let location = CGFloat(rtl ? tabs.count - index - 1 : index)
+                let midpoint = metrics.sideWidth / 2 + location * (metrics.sideWidth + metrics.spacing)
+                #expect(metrics.center(of: tab) == midpoint)
+                #expect(metrics.tab(at: .init(x: midpoint, y: 31)) == tab)
+            }
+            #expect(metrics.tab(at: .init(x: 338, y: 32)) == (rtl ? .home : .exit))
+        }
+    }
+
+    @Test(arguments: [CGFloat(240), 272, 327, 366, 402, 800])
+    func centerTabKeepsItsHitAreaAndTheMovingHighlightAligned(width: CGFloat) {
+        for rtl in [false, true] {
+            let metrics = FloatingTabMetrics(width: width, rightToLeft: rtl, tabs: AppTab.navigation, primary: .download)
+            #expect(metrics.sideWidth >= 44)
+            #expect(metrics.middleWidth > metrics.sideWidth)
+            #expect(metrics.center(of: .download) == width / 2)
+            #expect(metrics.center(of: AppTab.queue.root) == width / 2)
+            let tabs: [AppTab] = rtl ? [.settings, .history, .download, .upload, .watch] : [.watch, .upload, .download, .history, .settings]
+            var previous: CGFloat = -1
+            for tab in tabs {
+                let center = metrics.center(of: tab)
+                let size = tab == .download ? metrics.middleWidth : metrics.sideWidth
+                #expect(center > previous)
+                #expect(abs(metrics.highlightWidth(at: center) - size) < 0.001)
+                for offset in [-size / 2, 0, size / 2] {
+                    #expect(metrics.tab(at: CGPoint(x: center + offset, y: 85)) == tab)
+                }
+                previous = center
+            }
+            let mid = (metrics.center(of: .upload) + width / 2) / 2
+            #expect(abs(metrics.highlightWidth(at: mid) - (metrics.sideWidth + metrics.middleWidth) / 2) < 0.001)
+            #expect(metrics.tab(at: CGPoint(x: width / 2, y: -25)) == nil)
+            #expect(metrics.tab(at: CGPoint(x: width + 25, y: 20)) == nil)
+        }
+    }
+
+    @Test(arguments: [true, false])
     func chronologicalQueueOrderDoesNotChangeWhenAJobFinishes(newestFirst: Bool) throws {
         func dated<T: Codable>(_ value: T, id: UUID, at date: Double) throws -> T {
             var json = try #require(JSONSerialization.jsonObject(with: JSONEncoder().encode(value)) as? [String: Any])

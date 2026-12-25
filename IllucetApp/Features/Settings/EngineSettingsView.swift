@@ -3,7 +3,7 @@ import SwiftUI
 struct EngineSettingsView: View {
     @EnvironmentObject private var model: IllucetAppModel
     private var preferences: Binding<EnginePreferences> {
-        Binding(get: { model.settings.engines ?? .init() }, set: { model.settings.engines = $0; model.settingsChanged() })
+        Binding(get: { model.settings.engines ?? .init() }, set: { model.settings.engines = $0 })
     }
     var body: some View {
         Form {
@@ -94,7 +94,7 @@ private struct SiteDefaultsView: View {
     private var defaults: Binding<SiteDownloadDefaults> {
         Binding(get: { model.settings.siteDefaults?[site.rawValue] ?? .init() }, set: {
             var values = model.settings.siteDefaults ?? [:]; values[site.rawValue] = $0
-            model.settings.siteDefaults = values; model.settingsChanged()
+            model.settings.siteDefaults = values
         })
     }
     var body: some View {

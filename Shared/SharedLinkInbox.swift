@@ -56,10 +56,19 @@ enum SharedLinkParser {
 
 struct SharedLinkInbox: Sendable {
     let directory: URL
-    static func live() throws -> Self {
-        guard let group = Bundle.main.object(forInfoDictionaryKey: "IllucetSharedGroup") as? String,
-              let root = FileManager.default.containerURL(forSecurityApplicationGroupIdentifier: group) else {
-            throw CocoaError(.fileReadNoPermission)
+    static func live(group: String? = Bundle.main.object(forInfoDictionaryKey: "IllucetSharedGroup") as? String) throws -> Self {
+        // App Intents run in Illucet. A Personal Team build can explicitly
+        // select its private container. Never split a configured group inbox
+        // across two stores if the system temporarily denies access.
+        let root: URL
+        if let group, !group.isEmpty {
+            guard let shared = FileManager.default.containerURL(forSecurityApplicationGroupIdentifier: group) else {
+                throw CocoaError(.fileReadNoPermission)
+            }
+            root = shared
+        } else {
+            guard Bundle.main.bundleURL.pathExtension == "app" else { throw CocoaError(.fileReadNoPermission) }
+            root = .applicationSupportDirectory
         }
         return Self(directory: root.appendingPathComponent("LinkInbox", isDirectory: true))
     }

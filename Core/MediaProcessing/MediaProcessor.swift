@@ -624,6 +624,7 @@ struct AudioStreamProbe: Codable, Equatable, Sendable {
     let channelCount: Int?
     let channelLayout: String?
     let bitsPerSample: Int?
+    var activeAACBitRate: Int64? = nil
 }
 
 struct SubtitleStreamProbe: Codable, Equatable, Sendable {
@@ -881,27 +882,29 @@ enum MediaOutputVerifier {
             }
         }
         if let expected = requirements.expectedAudioBitRate {
-            let streamBitRate = probe.streams.first(where: {
-                $0.kind == .audio
-            })?.bitRate
+            let stream = probe.streams.first { $0.kind == .audio }
             let audioOnlyContainerBitRate =
                 probe.videoStreamCount == 0 && probe.audioStreamCount == 1
                     ? probe.bitRate
                     : nil
             guard
                 expected > 0,
-                let actual = streamBitRate ?? audioOnlyContainerBitRate
+                let actual = stream?.bitRate ?? audioOnlyContainerBitRate,
+                actual > 0
             else {
                 throw MediaProcessorError.verificationMismatch(
                     "The encoded audio bitrate could not be verified."
                 )
             }
-            let difference =
-                abs(Double(actual - expected)) / Double(expected)
-            guard
-                difference
+            func matchesTarget(_ rate: Int64) -> Bool {
+                abs(Double(rate) - Double(expected)) / Double(expected)
                     <= requirements.audioBitRateToleranceFraction
-            else {
+            }
+            // Keep the measured average. Silence may explain only an
+            // undershoot, and active audio must meet the same target.
+            let quietAAC = actual < expected && requirements.expectedAudioCodec == .aac
+                && stream?.audio?.activeAACBitRate.map(matchesTarget) == true
+            guard matchesTarget(actual) || quietAAC else {
                 let tolerance = Int(
                     requirements.audioBitRateToleranceFraction * 100
                 )

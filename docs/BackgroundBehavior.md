@@ -32,6 +32,41 @@ measurement remains indeterminate. The weighted whole-job estimate is retained o
 for aggregate/system continuation bookkeeping. Foreground entry reads authoritative
 coordinator snapshots; delayed UI events cannot roll back a newer snapshot.
 
+## YouTube uploads
+
+Upload uses its own file-backed background URLSession on iOS 26 and 27. A
+bounded UIKit allowance covers short handoffs. Quick Upload intake and large
+file preparation request continued processing when started in the foreground.
+iOS can deny or expire this time. Wait for sending to start before leaving.
+The transfer itself runs in the system networking service.
+
+The app takes an owned movie copy outside iCloud backup. It records the byte
+count, SHA-256, channel and user-selected options. The resumable location stays
+in a separate device-only Keychain item. Task tags contain two UUIDs. Restoration
+checks both identities, the URL, range, length and cellular policy. During a
+background relaunch, Illucet waits for the queued session events before
+marking a missing task interrupted. Reopening and choosing Resume first checks
+YouTube's confirmed offset or final receipt. Illucet verifies the original
+before sending a remaining suffix. Ambiguous results require a Studio check
+to avoid a second upload.
+
+Switching apps and ordinary system termination permit background transfers.
+[Force-quitting cancels them](https://developer.apple.com/documentation/foundation/urlsessionconfiguration/background%28withidentifier%3A%29).
+An upload alert identifies only the local job. Its tap opens Upload. The UI
+distinguishes bytes sent, server acceptance and YouTube processing. Finished
+transfers release their staged files and session capability. The app keeps up
+to 50 finished rows for 30 days.
+
+## Watching a video
+
+`WatchMovieSession` holds the audio session and Picture in Picture controller
+for an open native movie. iOS decides whether automatic Picture in Picture
+can start. Without a visible picture, listening in the background requires
+**Keep playing audio when locked**. The system player handles remote play,
+pause and position changes. The player releases its controls and audio
+session on dismissal. Shorts, feed previews and the YouTube embed pause
+when Illucet enters the background. Closing the app stops playback.
+
 ## Optional aria2 transfers
 
 aria2 is an explicit alternative for public direct HTTP/HTTPS video, audio and

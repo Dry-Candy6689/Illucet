@@ -29,7 +29,7 @@ Generated configure logs, command lines, installed-header manifests, exported
 symbols, and a hash report are retained under:
 
 ```text
-Vendor/Build/FFmpeg-9.0.2/
+/private/tmp/IllucetNativeBuild/Build/FFmpeg-9.0.3/
 ```
 
 Those generated files are intentionally not normal source-control inputs.
@@ -83,7 +83,7 @@ probe that cannot execute target programs.
 
 `ZERO_AR_DATE=1` is exported for all static archive creation. FFmpeg embeds
 configure arguments and `__FILE__` values in its libraries, so the script also
-uses a locked, stable `Vendor/Build/FFmpeg-9.0.2/Work` path instead of a random
+uses a locked, stable `/private/tmp/IllucetNativeBuild/Build/FFmpeg-9.0.3/Work` path instead of a random
 temporary name. An interrupted prior work tree is moved aside rather than
 silently overwritten, and the last accepted XCFramework remains installed
 until the new one passes every check. Xcode 27 may emit its two
@@ -155,7 +155,7 @@ the packaged module and these dependencies. It does not execute that program.
 
 The selected FFmpeg configuration does not enable `--enable-gpl`,
 `--enable-nonfree`, or any nonfree library. FFmpeg reports the LGPL license for
-this configuration. LAME 4.0 is LGPL 2.0.
+this configuration. LAME 4.1 is LGPL 2.0.
 
 The XCFramework header payload carries FFmpeg's LGPL 2.1/3 texts and LAME's
 license text. Static distribution has additional LGPL obligations, including

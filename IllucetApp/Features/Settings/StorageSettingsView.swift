@@ -9,8 +9,8 @@ struct StorageSettingsView: View {
     var body: some View {
         Form {
             Section("Usage") {
-                storageRow("Illucet documents", model.storage.appDocumentsBytes)
-                storageRow("Temporary files", model.storage.temporaryBytes)
+                storageRow("Illucet documents", model.storageRefreshedAt == nil ? nil : model.storage.appDocumentsBytes)
+                storageRow("Temporary files", model.storageRefreshedAt == nil ? nil : model.storage.temporaryBytes)
                 storageRow("Free space", model.storage.availableBytes)
                     .accessibilityIdentifier("storage.usage.\(model.storageRefreshedAt?.formatted(.iso8601) ?? "pending")")
 
@@ -114,9 +114,9 @@ struct StorageSettingsView: View {
         .settingsFormBackground()
         .navigationTitle("Storage")
         .navigationBarTitleDisplayMode(.inline)
-        .task { await model.refreshStorage() }
+        .onAppear { model.requestStorageSummaryIfNeeded() }
         .onChange(of: scenePhase) { _, phase in
-            if phase == .active { Task { await model.refreshStorage() } }
+            if phase == .active && model.selectedTab == .settings { model.requestStorageRefresh() }
         }
         .filesFolderImporter(model: model, source: .settings)
         .confirmationDialog("Delete Illucet files?", isPresented: $confirmsFileDeletion,
@@ -131,8 +131,8 @@ struct StorageSettingsView: View {
         .appAlertPresenter(model: model)
     }
 
-    private func storageRow(_ title: String, _ bytes: Int64) -> some View {
-        LabeledContent { Text(byteString(bytes)) } label: { brandedText(title) }
+    private func storageRow(_ title: String, _ bytes: Int64?) -> some View {
+        LabeledContent { Text(bytes.map(byteString) ?? "Calculating…") } label: { brandedText(title) }
     }
 
     private var reserveOptions: [Int64] {

@@ -30,6 +30,7 @@ struct InlineSelectionState: Equatable {
 
 struct InlineSelectionBar: View {
     @Environment(\.illucetPalette) private var theme
+    @Environment(\.illucetFloatingBarHeight) private var barHeight
     @Binding var selection: InlineSelectionState
     var working = false
     let delete: () -> Void
@@ -53,7 +54,7 @@ struct InlineSelectionBar: View {
         .frame(maxWidth: 560, minHeight: 46)
         .background(.regularMaterial, in: Capsule())
         .padding(.horizontal, 24)
-        .padding(.bottom, 8)
+        .padding(.bottom, barHeight + 8)
         .disabled(working)
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("selection.bar")

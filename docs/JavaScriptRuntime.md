@@ -4,15 +4,15 @@ QuickJS-ng evaluates the bounded JavaScript challenges requested by the embedded
 
 ## Versions and source integrity
 
-- QuickJS-ng 0.15.0, official `quickjs-amalgam.zip`
+- QuickJS-ng 0.19.0, official `quickjs-amalgam.zip`
 - Archive SHA-256:
-  `43752d204423da6e86eb4a62f45de1cd3948bb23f2e06a04b150fcb32b5d5427`
-- yt-dlp 2026.07.04
-- yt-dlp EJS 0.8.0
+  `755a7a2f1c432402e31d7b7e903be09ce30d73a3be6ed4c9f219e1c0621946c7`
+- yt-dlp 2026.12.22.232701
+- yt-dlp EJS 0.9.0
 - EJS core SHA-256:
-  `18da6ce0758b416e7ae645084f4f8801f9f9d59d6c477c05eaa0ff94ebd8cc00`
+  `0d53402acfb7633a0cef0f7721a4c6afcaf535e69b9929b3735cd91d86b4d304`
 - EJS library SHA-256:
-  `c55987fe697e5b9ee18830163f7af85327e9bb5c3e674b969d38c8d205eaa577`
+  `e6fe4b2737342acc9d89fa5f92d396327f70e4eb440502559dd10698db4eeb92`
 
 `Scripts/build-quickjs-ios.sh` verifies the archive before extracting it. It
 also requires the ZIP to contain exactly the three pinned amalgamation files

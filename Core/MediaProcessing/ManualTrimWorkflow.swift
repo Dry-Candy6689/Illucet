@@ -60,6 +60,10 @@ final class ManualTrimWorkflow: @unchecked Sendable {
             preserve: settings.preserveMetadata,
             container: plan.container
         )
+        let hasAudio = plan.expectedAudioStreams.contains(1)
+        let accurateAudio = hasAudio && mode == .accurate
+            ? try AccurateAACAudioFacts(plan: plan, inputProbe: inputProbe)
+            : nil
         let request = MediaProcessingRequest(
             operationID: operationID,
             operation: .trim(mediaURL: mediaURL, mode: mode),
@@ -85,9 +89,8 @@ final class ManualTrimWorkflow: @unchecked Sendable {
                         )
                     )
                     : .copy,
-                audio: plan.expectedAudioStreams.contains(1)
-                    ? .copy
-                    : .remove,
+                audio: accurateAudio.map { .encode($0.encodingSettings) }
+                    ?? (hasAudio ? .copy : .remove),
                 dynamicRange: .preserve,
                 subtitleCodec: nil,
                 fastStart: settings.fastStartMP4,
@@ -113,8 +116,8 @@ final class ManualTrimWorkflow: @unchecked Sendable {
                 expectedFrameRate: plan.expectedFrameRate,
                 frameRateTolerance: 0.12,
                 expectedHDR: plan.expectedHDR,
-                expectedAudioSampleRate: plan.expectedSampleRate,
-                expectedAudioChannelCount: plan.expectedChannelCount,
+                expectedAudioSampleRate: accurateAudio?.sampleRate ?? plan.expectedSampleRate,
+                expectedAudioChannelCount: accurateAudio?.channelCount ?? plan.expectedChannelCount,
                 expectedDurationSeconds: expectedDuration,
                 durationToleranceSeconds: mode == .accurate ? 0.08 : 1.0,
                 expectedAudioBitRate: nil,
@@ -124,9 +127,9 @@ final class ManualTrimWorkflow: @unchecked Sendable {
                 requireMetadataKeys: metadataPolicy.requiredKeys,
                 expectedMetadataValues: metadataPolicy.expectedValues,
                 forbiddenMetadataKeys: metadataPolicy.forbiddenKeys,
-                requiredVerificationClass: mode == .accurate
-                    ? .boundedStrong
-                    : .fastStructural
+                // Even passthrough edits can depend on hidden frames
+                // before the first displayed frame. Check actual playback.
+                requiredVerificationClass: .boundedStrong
             )
         )
         let result = try await mediaProcessor.process(

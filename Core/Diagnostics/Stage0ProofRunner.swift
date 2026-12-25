@@ -113,7 +113,7 @@ enum Stage0ProofRunner {
             )
             checks.append(
                 check(
-                    basic.pythonVersion == "3.14.6",
+                    basic.pythonVersion == DependencyVersions.python,
                     id: "python-version",
                     name: "Pinned CPython runtime",
                     evidence: "\(basic.pythonVersion), \(basic.platformDetail)"
@@ -122,7 +122,8 @@ enum Stage0ProofRunner {
             checks.append(
                 check(
                     basic.ytDLPVersion == DependencyVersions.ytDLP &&
-                        basic.ejsVersion == "0.8.0",
+                        basic.ejsVersion == DependencyVersions.ejs &&
+                        basic.certifiVersion == DependencyVersions.certifi,
                     id: "python-package-imports",
                     name: "Import pinned yt-dlp and EJS packages",
                     evidence: "yt-dlp \(basic.ytDLPVersion); EJS \(basic.ejsVersion); certifi \(basic.certifiVersion)"
@@ -170,7 +171,7 @@ enum Stage0ProofRunner {
 
             checks.append(
                 check(
-                    proof.quickjsVersion == "0.15.0",
+                    proof.quickjsVersion == DependencyVersions.quickJS,
                     id: "quickjs-version",
                     name: "Pinned in-process QuickJS-ng",
                     evidence: "QuickJS-ng \(proof.quickjsVersion); no executable was bundled."
@@ -191,8 +192,8 @@ enum Stage0ProofRunner {
                     proof.providerAvailable &&
                         proof.emptyResultType == "result" &&
                         proof.emptyResponseCount == 0 &&
-                        proof.coreSHA256 == "18da6ce0758b416e7ae645084f4f8801f9f9d59d6c477c05eaa0ff94ebd8cc00" &&
-                        proof.libSHA256 == "c55987fe697e5b9ee18830163f7af85327e9bb5c3e674b969d38c8d205eaa577",
+                        proof.coreSHA256 == "0d53402acfb7633a0cef0f7721a4c6afcaf535e69b9929b3735cd91d86b4d304" &&
+                        proof.libSHA256 == "e6fe4b2737342acc9d89fa5f92d396327f70e4eb440502559dd10698db4eeb92",
                     id: "ejs-load",
                     name: "Load and execute pinned yt-dlp EJS assets",
                     evidence: "EJS \(proof.ejsVersion); initialized provider available; solver=\(proof.emptyResultType) with \(proof.emptyResponseCount) responses; core \(proof.coreSHA256); lib \(proof.libSHA256)"
@@ -203,7 +204,7 @@ enum Stage0ProofRunner {
                     proof.providerRegistered &&
                         proof.providerKey == "IllucetQuickJS" &&
                         proof.ytdlpVersion == DependencyVersions.ytDLP &&
-                        proof.ejsVersion == "0.8.0",
+                        proof.ejsVersion == DependencyVersions.ejs,
                     id: "ejs-provider-contract",
                     name: "Register pinned in-process yt-dlp provider",
                     evidence: "\(proof.providerKey), yt-dlp \(proof.ytdlpVersion), EJS \(proof.ejsVersion)"

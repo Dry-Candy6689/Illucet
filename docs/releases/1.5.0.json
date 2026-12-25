@@ -1,0 +1,20 @@
+{
+  "subtitle": "Download, watch and share",
+  "description": "Save video, audio, images and subtitles on iPhone and iPad. Trim clips, queue links and choose where to save them. Browse YouTube in Illucet Flow as a guest, or connect your own Google account for subscriptions and playlists. Use Upload to share a large video by link.",
+  "update": "Open Flow to watch public videos and Shorts, read comments and save videos offline. Connect a channel in Upload to share large recordings by YouTube link. This update also improves trimming, download checks, storage and thumbnail loading.",
+  "screenshots": {
+    "iphone": ["iphone-download", "iphone-flow", "iphone-player", "iphone-shorts", "iphone-upload"],
+    "ipad": ["ipad-flow", "ipad-player", "ipad-download"]
+  },
+  "previousVersions": [
+    {
+      "version": "1.1.0",
+      "buildVersion": "11",
+      "date": "2026-11-17",
+      "localizedDescription": "Bulk link imports, mixed-site downloads, post images, site accounts and download engine choices.",
+      "size": 67948120,
+      "sha256": "e07467c64ac21f2487bca087085281d88239261aea29855bc94401b9c7a08e82",
+      "minOSVersion": "26.0"
+    }
+  ]
+}

@@ -13,7 +13,7 @@ actor StorageManager {
 
     private let documentsURL: URL
     private let temporaryURL: URL
-    private let applicationSupportURL: URL
+    nonisolated let applicationSupportURL: URL
     private let capacity: @Sendable (URL) -> Int64
 
     init(fileManager: FileManager = .default, documentsURL: URL? = nil, temporaryURL: URL? = nil,
@@ -34,16 +34,18 @@ actor StorageManager {
     nonisolated func availableCapacity() -> Int64 { max(0, capacity(documentsURL)) }
 
     func snapshot() -> StorageSnapshot {
-        let documents = documentUsage()
+        let documents = folderUsage(documentsURL)
+        let temporary = folderUsage(temporaryURL)
+        let downloads = documents.entries.first { $0.relativePath == "Downloads" }
         return StorageSnapshot(availableBytes: availableCapacity(),
             appDocumentsBytes: documents.total,
-            temporaryBytes: directorySize(temporaryURL),
+            temporaryBytes: temporary.total,
             mediaBytes: documents.media,
             breakdown: StorageUsageBreakdown(
-                savedDownloadsBytes: directorySize(documentsURL.appending(path: "Downloads")),
+                savedDownloadsBytes: downloads?.byteCount ?? 0,
                 activityLogBytes: directorySize(applicationSupportURL.appending(path: "Diagnostics.json")),
-                otherDocuments: entries(in: documentsURL).filter { $0.relativePath != "Downloads" },
-                temporaryEntries: temporaryEntries()))
+                otherDocuments: documents.entries.filter { $0.relativePath != "Downloads" },
+                temporaryEntries: temporary.entries.map(Self.temporaryEntry)))
     }
 
     nonisolated func preflight(requiredBytes: Int64, reserveBytes: Int64) throws {
@@ -177,24 +179,34 @@ actor StorageManager {
 
     private func directorySize(_ root: URL) -> Int64 { usage(root).total }
 
-    private func documentUsage() -> (total: Int64, media: Int64) { usage(documentsURL) }
-
-    private func entries(in root: URL) -> [StorageUsageEntry] {
-        guard let children = try? fileManager.contentsOfDirectory(at: root,
-            includingPropertiesForKeys: [.isSymbolicLinkKey], options: []) else { return [] }
-        return children.compactMap { child in
-            guard (try? child.resourceValues(forKeys: [.isSymbolicLinkKey]).isSymbolicLink) == false else { return nil }
-            return StorageUsageEntry(relativePath: child.lastPathComponent, byteCount: directorySize(child))
-        }.sorted { $0.relativePath < $1.relativePath }
+    // Measure each child once. The row, media and overall totals must all
+    // describe the same walk, even when a transfer is still in progress.
+    private func folderUsage(_ root: URL) -> (total: Int64, media: Int64, entries: [StorageUsageEntry]) {
+        let keys: Set<URLResourceKey> = [.isDirectoryKey, .isSymbolicLinkKey]
+        guard let values = try? root.resourceValues(forKeys: keys),
+              values.isDirectory == true, values.isSymbolicLink == false,
+              let children = try? fileManager.contentsOfDirectory(at: root,
+                includingPropertiesForKeys: Array(keys), options: []) else { return (0, 0, []) }
+        let resolvedRoot = root.resolvingSymlinksInPath().pathComponents
+        var total: Int64 = 0, media: Int64 = 0
+        var entries: [StorageUsageEntry] = []
+        for child in children {
+            guard (try? child.resourceValues(forKeys: keys).isSymbolicLink) == false,
+                  child.resolvingSymlinksInPath().pathComponents.starts(with: resolvedRoot) else { continue }
+            let measured = usage(child)
+            total = StorageByteArithmetic.adding(total, measured.total)
+            media = StorageByteArithmetic.adding(media, measured.media)
+            entries.append(StorageUsageEntry(relativePath: child.lastPathComponent, byteCount: measured.total))
+        }
+        entries.sort { $0.relativePath < $1.relativePath }
+        return (total, media, entries)
     }
 
-    private func temporaryEntries() -> [StorageUsageEntry] {
-        entries(in: temporaryURL).map { entry in
-            var result = entry
-            result.jobID = Self.cleanupJobID(entry.relativePath)
-            result.isCleanupCandidate = result.jobID != nil || Self.isDiagnosticTemporary(entry.relativePath)
-            return result
-        }
+    private static func temporaryEntry(_ entry: StorageUsageEntry) -> StorageUsageEntry {
+        var result = entry
+        result.jobID = cleanupJobID(entry.relativePath)
+        result.isCleanupCandidate = result.jobID != nil || isDiagnosticTemporary(entry.relativePath)
+        return result
     }
 
     private static func cleanupJobID(_ name: String) -> UUID? {

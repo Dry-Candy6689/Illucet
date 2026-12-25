@@ -242,7 +242,7 @@ enum FFmpegStage0ProofRunner {
         }
 
         let configurationIsExpected =
-            proof.ffmpegVersion == "8.1.2"
+            proof.ffmpegVersion == DependencyVersions.ffmpeg
             && configurationTokens.contains("--disable-programs")
             && configurationTokens.contains("--disable-network")
             && configurationTokens.contains("--enable-libmp3lame")

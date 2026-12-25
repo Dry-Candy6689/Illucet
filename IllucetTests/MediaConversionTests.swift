@@ -904,6 +904,83 @@ struct MediaConversionTests {
         #expect(try partialFiles(in: root).isEmpty)
     }
 
+    @Test
+    func audioSeeksAndQuietAACTargetsStayVerifiable() async throws {
+        let root = try makeRoot("AudioWindows")
+        defer { try? FileManager.default.removeItem(at: root) }
+        let input = root.appending(path: "quiet.wav")
+        try quietStereoWave().write(to: input)
+        let processor = NativeFFmpegMediaProcessor()
+        let cases: [(MediaCodec, MediaContainer, String, Int64?)] = [
+            (.mp3, .mp3, "mp3", 128_000), (.pcmS16LE, .wav, "wav", nil), (.aac, .m4a, "m4a", 128_000),
+        ]
+        for (codec, container, ext, rate) in cases {
+            let output = root.appending(path: "encoded.\(ext)")
+            func encode(at target: Int64?) -> MediaProcessingRequest {
+                request(input: input, output: output, container: container,
+                    settings: AudioEncodingSettings(codec: codec, bitRate: target,
+                        sampleRate: nil, channelLayout: .preserve, loudnessNormalization: nil),
+                    expectedExtension: ext, expectedSampleRate: 48_000, expectedChannels: 2,
+                    duration: 12, expectedBitRate: target)
+            }
+            let job = encode(at: rate)
+            let result = try await processor.process(job) { _ in }
+            let probe = try #require(result.probes.first)
+            let stream = try #require(probe.streams.first { $0.kind == .audio })
+            #expect(stream.decodedSampleWindows == 3)
+            #expect(probe.verificationEvidence?.fullDecodePerformed == false)
+            if codec == .aac {
+                #expect(try #require(stream.bitRate) < 100_000)
+                #expect(try #require(stream.audio?.activeAACBitRate) > 102_400)
+                #expect(throws: MediaProcessorError.self) {
+                    try MediaOutputVerifier.verify(probe, requirements: encode(at: 256_000).verification)
+                }
+            } else {
+                // The same bounded checks must still reject an actual missing tail.
+                let handle = try FileHandle(forWritingTo: output)
+                let size = try handle.seekToEnd()
+                try handle.truncate(atOffset: size / 2)
+                try handle.close()
+                await #expect(throws: MediaProcessorError.self) {
+                    let damaged = try await processor.probe(output, verificationClass: .boundedStrong)
+                    try MediaOutputVerifier.verify(damaged, requirements: job.verification)
+                }
+            }
+        }
+    }
+
+    // Fixed stereo noise, six seconds of silence, then the same noise. Long
+    // enough that the tail verification window must seek away from the start.
+    private func quietStereoWave() -> Data {
+        let bytesPerSecond = 48_000 * 4
+        let size = bytesPerSecond * 12
+        var data = Data()
+        func littleEndian(_ value: Int, _ bytes: Int = 4) {
+            for i in 0..<bytes { data.append(UInt8(truncatingIfNeeded: value >> (8 * i))) }
+        }
+        data.append(contentsOf: "RIFF".utf8)
+        littleEndian(size + 36)
+        data.append(contentsOf: "WAVEfmt ".utf8)
+        littleEndian(16)
+        littleEndian(1, 2)
+        littleEndian(2, 2)
+        littleEndian(48_000)
+        littleEndian(bytesPerSecond)
+        littleEndian(4, 2)
+        littleEndian(16, 2)
+        data.append(contentsOf: "data".utf8)
+        littleEndian(size)
+        var seed: UInt32 = 42
+        let noise = Data((0..<bytesPerSecond).map { _ in
+            seed = seed &* 1_664_525 &+ 1_013_904_223
+            return UInt8(seed >> 24)
+        })
+        for _ in 0..<3 { data.append(noise) }
+        data.append(Data(count: bytesPerSecond * 6))
+        for _ in 0..<3 { data.append(noise) }
+        return data
+    }
+
     private func request(
         input: URL,
         output: URL,
@@ -911,7 +988,9 @@ struct MediaConversionTests {
         settings: AudioEncodingSettings,
         expectedExtension: String,
         expectedSampleRate: Int,
-        expectedChannels: Int
+        expectedChannels: Int,
+        duration: Double = 2,
+        expectedBitRate: Int64? = nil
     ) -> MediaProcessingRequest {
         MediaProcessingRequest(
             operationID: UUID(),
@@ -945,9 +1024,9 @@ struct MediaConversionTests {
                 expectedHDR: nil,
                 expectedAudioSampleRate: expectedSampleRate,
                 expectedAudioChannelCount: expectedChannels,
-                expectedDurationSeconds: 2,
+                expectedDurationSeconds: duration,
                 durationToleranceSeconds: 0.25,
-                expectedAudioBitRate: nil,
+                expectedAudioBitRate: expectedBitRate,
                 audioBitRateToleranceFraction: 0.20,
                 expectedChapterCount: 0 ... 0,
                 requireArtwork: false,

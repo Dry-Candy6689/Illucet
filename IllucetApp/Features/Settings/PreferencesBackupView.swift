@@ -1,12 +1,12 @@
 import SwiftUI
 import UniformTypeIdentifiers
 
-struct PreferencesDocument: FileDocument {
+struct JSONBackupDocument: FileDocument {
     static var readableContentTypes: [UTType] { [.json] }
     var data: Data
     init(data: Data) { self.data = data }
     init(configuration: ReadConfiguration) throws {
-        guard let data = configuration.file.regularFileContents else { throw PreferencesBackup.BackupError.invalidFile }
+        guard let data = configuration.file.regularFileContents else { throw CocoaError(.fileReadCorruptFile) }
         self.data = data
     }
     func fileWrapper(configuration: WriteConfiguration) throws -> FileWrapper {
@@ -16,7 +16,7 @@ struct PreferencesDocument: FileDocument {
 
 struct PreferencesBackupView: View {
     @EnvironmentObject private var model: IllucetAppModel
-    @State private var document = PreferencesDocument(data: Data())
+    @State private var document = JSONBackupDocument(data: Data())
     @State private var exporting = false
     @State private var importing = false
     @State private var pendingBackup: PreferencesBackup?
@@ -29,7 +29,7 @@ struct PreferencesBackupView: View {
             Section {
                 Button("Save preferences", systemImage: "square.and.arrow.up.fill") {
                     do {
-                        document = PreferencesDocument(data: try PreferencesBackup(settings: model.settings, presets: model.quickStartPresets).encoded())
+                        document = JSONBackupDocument(data: try PreferencesBackup(settings: model.settings, presets: model.quickStartPresets).encoded())
                         exporting = true
                     } catch { model.alert = .error(error) }
                 }

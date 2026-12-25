@@ -101,6 +101,43 @@ enum AVFoundationMetadataPublisher {
 
 }
 
+/// Accurate edits re-encode the audio track. A preserve choice leaves the
+/// plan's rate and channels unset, so resolve them from the verified input.
+struct AccurateAACAudioFacts {
+    let encodingSettings: AudioEncodingSettings
+    let sampleRate: Int
+    let channelCount: Int
+
+    init(plan: OutputPlan, inputProbe: MediaProbeResult) throws {
+        let audioStreams = inputProbe.streams.filter { $0.kind == .audio }
+        guard plan.expectedAudioCodec == .aac,
+              audioStreams.count == 1,
+              let audioStream = audioStreams.first,
+              MediaCodec.aac.matches(probeCodec: audioStream.codecName),
+              let sampleRate = audioStream.audio?.sampleRate,
+              sampleRate > 0,
+              let channelCount = audioStream.audio?.channelCount,
+              channelCount > 0,
+              plan.audioEncodingSettings?.codec == nil
+                || plan.audioEncodingSettings?.codec == .aac
+        else {
+            throw MediaProcessorError.invalidRequest(
+                "Accurate video removal requires known AAC audio facts."
+            )
+        }
+        self.sampleRate = plan.expectedSampleRate ?? sampleRate
+        self.channelCount = plan.expectedChannelCount ?? channelCount
+        encodingSettings = AudioEncodingSettings(
+            codec: .aac,
+            bitRate: plan.expectedAudioBitRate ?? audioStream.bitRate.flatMap { $0 > 0 ? $0 : nil },
+            quality: plan.audioEncodingSettings?.quality,
+            sampleRate: self.sampleRate,
+            channelLayout: plan.audioEncodingSettings?.channelLayout ?? .preserve,
+            loudnessNormalization: plan.audioEncodingSettings?.loudnessNormalization
+        )
+    }
+}
+
 enum AVFoundationMediaEditor {
     private final class ExportSessionBox: @unchecked Sendable {
         private let session: AVAssetExportSession
@@ -135,6 +172,7 @@ enum AVFoundationMediaEditor {
         audioChannelCount: Int?,
         audioBitRate: Int64?,
         container: MediaContainer,
+        fastStart: Bool,
         metadata: MediaTagSet,
         preserveMetadata: Bool,
         operationID: UUID,
@@ -182,6 +220,7 @@ enum AVFoundationMediaEditor {
                 audioChannelCount: audioChannelCount,
                 audioBitRate: audioBitRate,
                 container: container,
+                fastStart: fastStart,
                 metadata: metadata,
                 preserveMetadata: preserveMetadata,
                 operationID: operationID,
@@ -199,6 +238,7 @@ enum AVFoundationMediaEditor {
         guard exporter.supportedFileTypes.contains(fileType) else {
             throw MediaProcessorError.codecUnavailable(codec)
         }
+        exporter.shouldOptimizeForNetworkUse = fastStart
         exporter.timeRange = CMTimeRange(
             start: CMTime(seconds: range.startSeconds, preferredTimescale: 600),
             duration: CMTime(
@@ -258,6 +298,7 @@ enum AVFoundationMediaEditor {
         audioChannelCount: Int?,
         audioBitRate: Int64?,
         container: MediaContainer,
+        fastStart: Bool = true,
         metadata: MediaTagSet,
         preserveMetadata: Bool,
         operationID: UUID,
@@ -433,6 +474,7 @@ enum AVFoundationMediaEditor {
                 audioBitRate: audioBitRate,
                 outputURL: outputURL,
                 fileType: fileType,
+                fastStart: fastStart,
                 metadata: outputMetadata,
                 operationID: operationID,
                 totalDurationSeconds: total,
@@ -504,6 +546,7 @@ enum AVFoundationMediaEditor {
         audioBitRate: Int64?,
         outputURL: URL,
         fileType: AVFileType,
+        fastStart: Bool,
         metadata: [AVMetadataItem],
         operationID: UUID,
         totalDurationSeconds: Double,
@@ -604,7 +647,7 @@ enum AVFoundationMediaEditor {
 
         let writer = try AVAssetWriter(outputURL: outputURL, fileType: fileType)
         writer.metadata = metadata
-        writer.shouldOptimizeForNetworkUse = true
+        writer.shouldOptimizeForNetworkUse = fastStart
         var compression: [String: Any] = [
             AVVideoAverageBitRateKey: Int(targetBitRate),
             AVVideoExpectedSourceFrameRateKey: frameRate,

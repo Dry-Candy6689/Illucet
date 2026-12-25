@@ -145,6 +145,15 @@ final class BulkImportUITests: XCTestCase {
         let app=launch("engines")
         XCTAssertTrue(app.buttons["engines.download"].waitForExistence(timeout:15))
         capture("After - Engine settings",app)
+        let privacy = app.switches.matching(NSPredicate(format: "label CONTAINS[c] %@", "camera metadata")).firstMatch
+        XCTAssertTrue(privacy.waitForExistence(timeout: 5))
+        for _ in 0..<3 where !privacy.isHittable { app.swipeUp() }
+        XCTAssertEqual(privacy.value as? String, "0")
+        for expected in ["1", "0"] {
+            privacy.coordinate(withNormalizedOffset: CGVector(dx: 0.94, dy: 0.5)).tap()
+            XCTAssertEqual(privacy.value as? String, expected)
+        }
+        if !app.buttons["engines.download"].isHittable { app.swipeDown() }
         app.buttons["engines.download"].tap()
         app.buttons["aria2"].firstMatch.tap()
         XCTAssertTrue(app.staticTexts.matching(NSPredicate(format: "label BEGINSWITH %@", "aria2 handles public")).firstMatch.waitForExistence(timeout: 4))

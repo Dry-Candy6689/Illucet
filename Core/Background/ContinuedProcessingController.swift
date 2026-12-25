@@ -44,7 +44,7 @@ protocol ContinuedProcessingTaskHandling: AnyObject {
 
 extension BGContinuedProcessingTask: ContinuedProcessingTaskHandling {
     func prepare(expiration: @escaping @Sendable () -> Void) {
-        JobStatusPresentation.updateSystemProgress(progress, stage: "Preparing download", fraction: nil)
+        JobStatusPresentation.updateSystemProgress(progress, stage: "Preparing", fraction: nil)
         expirationHandler = expiration
     }
     func report(title: String, subtitle: String, fraction: Double?) {
@@ -53,7 +53,7 @@ extension BGContinuedProcessingTask: ContinuedProcessingTaskHandling {
     }
     func complete(success: Bool) {
         expirationHandler = nil
-        if success { JobStatusPresentation.updateSystemProgress(progress, stage: "Download completed", fraction: 1) }
+        if success { JobStatusPresentation.updateSystemProgress(progress, stage: "Completed", fraction: 1) }
         setTaskCompleted(success: success)
     }
 }
@@ -113,7 +113,7 @@ protocol BackgroundFinishingTimeProviding: AnyObject {
 @MainActor
 final class SystemBackgroundFinishingTime: BackgroundFinishingTimeProviding {
     func begin(expiration: @escaping @MainActor @Sendable () -> Void) -> UIBackgroundTaskIdentifier {
-        UIApplication.shared.beginBackgroundTask(withName: "Finish Illucet download", expirationHandler: expiration)
+        UIApplication.shared.beginBackgroundTask(withName: "Finish Illucet task", expirationHandler: expiration)
     }
     func end(_ identifier: UIBackgroundTaskIdentifier) { UIApplication.shared.endBackgroundTask(identifier) }
 }
@@ -167,27 +167,31 @@ final class ContinuedProcessingController: ContinuedProcessingControlling {
     private var isForeground: Bool { hasSceneReport ? !activeSceneIDs.isEmpty : foregroundFallback() }
 
     func begin(job: DownloadJob, attempt: UUID, expiration: @escaping @Sendable () async -> Void) async {
-        if let old = sessions[job.id] {
+        await begin(jobID: job.id, attempt: attempt, title: job.title, subtitle: job.stage.rawValue, expiration: expiration)
+    }
+
+    func begin(jobID: UUID, attempt: UUID, title: String, subtitle: String,
+               expiration: @escaping @Sendable () async -> Void) async {
+        if let old = sessions[jobID] {
             if old.attempt == attempt && old.status.state != .finished
                 && old.status.reason != .foregroundRequired { return }
-            close(job.id, success: false)
+            close(jobID, success: false)
         }
         // Each lease has its own identity, even when Pause/Resume retains the attempt.
         let identifier = prefix + UUID().uuidString
-        sessions[job.id] = Session(attempt: attempt, identifier: identifier,
+        sessions[jobID] = Session(attempt: attempt, identifier: identifier,
             expiration: expiration, status: .init(state: .requesting, requestedAt: .now))
-        publish(job.id)
-        guard isForeground else { transition(job.id, to: .denied, reason: .foregroundRequired); return }
+        publish(jobID)
+        guard isForeground else { transition(jobID, to: .denied, reason: .foregroundRequired); return }
         // Reserve UIKit's bounded finishing allowance while still foregrounded.
         // This bridges analysis/native handoff and short finalization if the
         // continued-processing request is queued or unavailable. It grants no
         // authority after UIKit expires it, and never replaces native transfer.
         if let finishingTime {
-            let jobID = job.id
-            sessions[job.id]?.finishingTask = finishingTime.begin { [weak self] in
+            sessions[jobID]?.finishingTask = finishingTime.begin { [weak self] in
                 self?.expireFinishingTime(jobID: jobID, identifier: identifier)
             }
-            publish(job.id)
+            publish(jobID)
         }
         // The plist permits a wildcard, but each launch handler must be
         // registered for the exact identifier being submitted for this lease.
@@ -195,19 +199,19 @@ final class ContinuedProcessingController: ContinuedProcessingControlling {
             guard let self else { task.complete(success: false); return }
             self.receive(task)
         }
-        guard registered else { transition(job.id, to: .denied, reason: .registrationRejected); return }
+        guard registered else { transition(jobID, to: .denied, reason: .registrationRejected); return }
         do {
-            try await scheduler.submit(identifier: identifier, title: String(job.title.prefix(96)), subtitle: job.stage.rawValue)
-            guard sessions[job.id]?.identifier == identifier,
-                  sessions[job.id]?.status.state != .finished else {
+            try await scheduler.submit(identifier: identifier, title: String(title.prefix(96)), subtitle: subtitle)
+            guard sessions[jobID]?.identifier == identifier,
+                  sessions[jobID]?.status.state != .finished else {
                 scheduler.cancel(identifier: identifier)
                 return
             }
-            if sessions[job.id]?.status.state == .requesting { transition(job.id, to: .queued) }
+            if sessions[jobID]?.status.state == .requesting { transition(jobID, to: .queued) }
         } catch {
-            guard sessions[job.id]?.identifier == identifier,
-                  sessions[job.id]?.status.state != .finished else { return }
-            transition(job.id, to: .denied, reason: .submissionRejected)
+            guard sessions[jobID]?.identifier == identifier,
+                  sessions[jobID]?.status.state != .finished else { return }
+            transition(jobID, to: .denied, reason: .submissionRejected)
         }
         pruneFinished()
     }

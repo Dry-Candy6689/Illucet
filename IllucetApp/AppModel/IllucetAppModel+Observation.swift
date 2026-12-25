@@ -33,7 +33,7 @@ extension IllucetAppModel {
                 }
                 if case let .upsertJob(job) = currentEvent, !fixtureMode {
                     await liveActivityController.synchronize(jobs: await coordinator.currentJobs(), enabled: settings.liveActivities)
-                    await ContinuedProcessingController.shared.update(job: job)
+                    ContinuedProcessingController.shared.update(job: job)
                     // Notification delivery is system IPC. It must not hold up
                     // the next authoritative Queue/Live Activity transition.
                     let notificationSettings = settings
@@ -115,6 +115,7 @@ extension IllucetAppModel {
                 previous: record.outputReferences, folderBookmark: snapshot.filesFolderBookmark)
             history.removeAll { $0.jobID == record.jobID }
             history.insert(record, at: 0)
+            captureWatchExtras(record)
             if selectedHistoryRecord?.jobID == record.jobID { selectedHistoryRecord = record }
             presentExportFeedback(for: record)
             requestStorageRefresh()
@@ -156,6 +157,16 @@ extension IllucetAppModel {
         }
         scheduleSave()
         updateIdleTimer()
+    }
+
+    func captureWatchExtras(_ record: HistoryRecord) {
+        guard !fixtureMode, record.status == .completed else { return }
+        Task(priority: .utility) {
+            let saved = await watchOffline.capture(record, runtime: runtime, estimates: watchLibrary.dislikeEstimates) { id in
+                await WatchArtwork.savedArtwork(for: WatchVideo(id: id, title: record.title))
+            }
+            if saved { offlineRevision += 1 }
+        }
     }
 
     private func presentExportFeedback(for record: HistoryRecord) {

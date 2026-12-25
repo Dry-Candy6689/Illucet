@@ -5,6 +5,7 @@ struct SettingsView: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.illucetPalette) private var theme
     @EnvironmentObject private var model: IllucetAppModel
+    @State private var uploadAccount = false
 
     var body: some View {
         NavigationStack(path: $model.settingsNavigationPath) {
@@ -12,9 +13,12 @@ struct SettingsView: View {
                 IllucetBackground()
                 ScrollViewReader { pipScroll in
                 List {
-                    Section("Accounts") {
-                        NavigationLink(value: SettingsDestination.accounts) { settingsRow("Accounts", "Guest-first access and saved sessions", "person.crop.circle.fill", .blue) }
+                    Section("Connections") {
+                        NavigationLink(value: SettingsDestination.accounts) { settingsRow("Download accounts", "Website sign-ins and saved sessions", "person.crop.circle.fill", .blue) }
                             .accessibilityIdentifier("settings.accounts")
+                        Button { uploadAccount = true } label: {
+                            settingsRow("YouTube Upload", "Channel for sharing videos", "arrow.up.circle.fill", theme.foregroundAccent, opensSheet: true)
+                        }.foregroundStyle(.primary).accessibilityIdentifier("settings.upload")
                     }
                     .id("settings.root.top")
 
@@ -49,7 +53,10 @@ struct SettingsView: View {
                     }
 
                     Section("Starting a download") {
-                        NavigationLink(value: SettingsDestination.clipboard) { settingsRow("App opening & clipboard", "", "doc.on.clipboard.fill", .blue) }
+                        NavigationLink(value: SettingsDestination.clipboard) {
+                            settingsRow("App opening & clipboard", "Start page · \((model.settings.startPage ?? .download).displayName)",
+                                        "doc.on.clipboard.fill", .blue)
+                        }.accessibilityIdentifier("settings.opening")
                         NavigationLink(value: SettingsDestination.homeQuickStart) { settingsRow("Home Quick Start", "", "bolt.fill", IllucetTheme.warning) }
                             .id(PipAnchor.homeQuickStartRow)
                             .pipAnchor(.homeQuickStartRow)
@@ -136,6 +143,7 @@ struct SettingsView: View {
                 }
             }
             .navigationTitle("Settings")
+            .sheet(isPresented: $uploadAccount) { UploadConnectionView(uploads: model.uploads) }
             .navigationDestination(for: SettingsDestination.self) { destination in
                 switch destination {
                 case .engines: EngineSettingsView()
@@ -158,9 +166,8 @@ struct SettingsView: View {
             .onChange(of: model.settings) { _, _ in
                 model.settingsChanged()
             }
-            .task { await model.refreshStorage() }
-            .onChange(of: model.selectedTab) { _, tab in
-                if tab == .settings { model.requestStorageRefresh() }
+            .onChange(of: model.selectedTab, initial: true) { _, tab in
+                if tab == .settings { model.requestStorageSummaryIfNeeded() }
             }
         }
     }
@@ -169,7 +176,8 @@ struct SettingsView: View {
         _ title: String,
         _ subtitle: String,
         _ image: String,
-        _ color: Color
+        _ color: Color,
+        opensSheet: Bool = false
     ) -> some View {
         HStack(spacing: 12) {
             settingsIcon(image, color)
@@ -178,6 +186,11 @@ struct SettingsView: View {
                 if !subtitle.isEmpty {
                     Text(subtitle).font(.caption).foregroundStyle(.secondary).lineLimit(2)
                 }
+            }
+            if opensSheet {
+                Spacer()
+                Image(systemName: "chevron.right").font(.footnote.bold()).foregroundStyle(.tertiary)
+                    .accessibilityHidden(true)
             }
         }
         .padding(.vertical, 3)

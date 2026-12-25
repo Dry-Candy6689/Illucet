@@ -294,6 +294,7 @@ extension IllucetAppModel {
 
     func deleteHistoryRecord(_ record: HistoryRecord) {
         history.removeAll { $0.id == record.id }
+        if !fixtureMode { Task { await watchOffline.remove([record.jobID]) } }
         selectedHistoryRecord = nil
         scheduleSave()
     }
@@ -320,7 +321,9 @@ extension IllucetAppModel {
             }.value
         } else { result = nil }
         let removed = result?.removedRecordIDs ?? ids
+        let deletedJobs = history.filter { removed.contains($0.id) }.map(\.jobID)
         history.removeAll { removed.contains($0.id) }
+        if !fixtureMode { await watchOffline.remove(deletedJobs) }
         if let selectedHistoryRecord, removed.contains(selectedHistoryRecord.id) {
             self.selectedHistoryRecord = nil
         }

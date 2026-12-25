@@ -10,7 +10,7 @@ final class IllucetUITests: XCTestCase {
                                      ("--ui-light-appearance", "--ui-accent=black")] {
             let app = launchApp(arguments: ["--ui-polish-reset", appearance, accent,
                 "--ui-screen=queue-badge-attention"])
-            XCTAssertEqual(app.buttons["navigation.queue"].value as? String, "Needs attention")
+            XCTAssertEqual(app.buttons["navigation.download"].value as? String, "Needs attention")
             keepScreenshot(app, name: "Queue attention badge follows \(accent) \(appearance)")
             app.terminate()
         }
@@ -21,7 +21,7 @@ final class IllucetUITests: XCTestCase {
         for (state, value) in [("attention", "Needs attention"), ("downloading", "Downloading"),
                                ("completed", "New downloads completed")] {
             let app = launchApp(arguments: ["--ui-polish-reset", appearance, "--ui-screen=queue-badge-" + state])
-            let queue = app.buttons["navigation.queue"]
+            let queue = app.buttons["navigation.download"]
             if queue.exists { XCTAssertEqual(queue.value as? String, value) }
             keepScreenshot(app, name: "Queue badge \(state) \(dark ? "dark" : "light")")
             selectWorkspaceTab("Queue", in: app)
@@ -75,9 +75,14 @@ final class IllucetUITests: XCTestCase {
         XCTAssertTrue(app.buttons["download.clear"].exists)
     }
 
-    func testFourTabsAndPrimaryEmptyStatesOpen() {
+    func testFiveTabsAndPrimaryEmptyStatesOpen() {
         let app = launchApp()
         XCTAssertTrue(waitForWorkspaceShell(app))
+        selectWorkspaceTab("Watch", in: app)
+        XCTAssertTrue(app.buttons["watch.navigation.home"].waitForExistence(timeout: 3))
+        app.buttons["watch.navigation.exit"].tap()
+        selectWorkspaceTab("Upload", in: app)
+        XCTAssertTrue(app.navigationBars["Upload"].waitForExistence(timeout: 3))
         selectWorkspaceTab("Queue", in: app)
         XCTAssertTrue(app.navigationBars["Queue"].waitForExistence(timeout: 2))
         selectWorkspaceTab("History", in: app)

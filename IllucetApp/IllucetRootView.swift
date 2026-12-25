@@ -9,8 +9,20 @@ struct IllucetRootView: View {
     @Environment(\.scenePhase) private var pipScenePhase
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var keyboardVisible = false
+    @State private var fullScreenMovie = false
     @State private var floatingBarHeight: CGFloat = 83
+    @State private var coveredTab: AppTab = .download
+    @StateObject private var watchBrowser = WatchBrowser()
+    private var watching: Bool { model.selectedTab == .watch }
     private var usesFloatingBar: Bool { UIDevice.current.userInterfaceIdiom == .phone }
+    private var visibleBarHeight: CGFloat { usesFloatingBar && !keyboardVisible ? floatingBarHeight : 0 }
+    private var showingSelectionBar: Bool {
+        switch model.selectedTab {
+        case .queue: model.queueSelection.isActive
+        case .history: model.historySelection.isActive
+        default: false
+        }
+    }
 
     var body: some View {
         Group {
@@ -20,6 +32,9 @@ struct IllucetRootView: View {
                 mainContent
             }
         }
+        // The hosting screen, above TabView, owns edge gesture policy.
+        .onPreferenceChange(WatchMovieExpanded.self) { fullScreenMovie = $0 }
+        .defersSystemGestures(on: fullScreenMovie && model.selectedTab == .watch ? .top : [])
         .onOpenURL { model.receiveDeepLink($0) }
         .onChange(of: model.canPresentShortcutOptions) { _, available in
             if available { model.presentDeferredShortcutHandoff() }
@@ -28,6 +43,7 @@ struct IllucetRootView: View {
 
     private var mainContent: some View {
         workspace
+        .modifier(UploadDropTarget(uploads: model.uploads))
         .allowsHitTesting(!pip.isLeaving)
         .overlay {
             theme.background
@@ -216,46 +232,90 @@ struct IllucetRootView: View {
     }
 
     private var workspace: some View {
-        TabView(selection: Binding(get: { model.selectedTab }, set: model.selectTab)) {
+        ZStack {
+            mainTabs
+                .allowsHitTesting(!watching)
+                .accessibilityHidden(watching)
+                .scaleEffect(watching && !reduceMotion ? 0.96 : 1)
+                .opacity(watching ? 0 : 1)
+            if watching {
+                WatchView(account: model.watchAccount, browser: watchBrowser)
+                    .environmentObject(model.watchLibrary)
+                    .environmentObject(model.watchBreaks)
+                    .defaultAppStorage(model.watchPreferences)
+                    .environment(\.illucetFloatingBarHeight, keyboardVisible ? 0 : floatingBarHeight)
+                    .contentMargins(.bottom, keyboardVisible ? nil : floatingBarHeight)
+                    .environment(\.symbolVariants, .none)
+                    .accessibilityElement(children: .contain)
+                    .accessibilityIdentifier("tab.watch")
+                    .zIndex(1)
+                    .transition(reduceMotion ? .opacity : WatchView.workspaceTransition)
+            }
+        }
+        .background(theme.background.ignoresSafeArea())
+        .animation(reduceMotion ? .easeOut(duration: 0.14) : .smooth(duration: watching ? 0.35 : 0.28), value: watching)
+        .onReceive(NotificationCenter.default.publisher(for: UIResponder.keyboardWillShowNotification)) { _ in keyboardVisible = true }
+        .onReceive(NotificationCenter.default.publisher(for: UIResponder.keyboardWillHideNotification)) { _ in keyboardVisible = false }
+    }
+
+    private func selectWorkspace(_ tab: AppTab) {
+        if tab == .watch && !watching { coveredTab = model.selectedTab.root }
+        model.selectTab(tab)
+    }
+
+    private var mainTabs: some View {
+        // Watch presents above the adaptive shell, so its own bar also
+        // replaces an expanded iPad sidebar. Keep the other tabs mounted.
+        TabView(selection: Binding(get: { watching ? coveredTab : model.selectedTab.root }, set: selectWorkspace)) {
+            if !usesFloatingBar {
+                Tab(value: AppTab.watch) {
+                    IllucetBackground()
+                } label: {
+                    Label {
+                        Text("Open **Flow**")
+                    } icon: {
+                        Image(systemName: AppTab.watch.systemImage)
+                    }
+                }
+            }
+            Tab("Upload", systemImage: AppTab.upload.systemImage, value: AppTab.upload) {
+                UploadView(uploads: model.uploads, account: model.uploads.account)
+                    .toolbar(usesFloatingBar ? .hidden : .automatic, for: .tabBar)
+                    .accessibilityIdentifier("tab.upload")
+            }
             Tab("Download", systemImage: AppTab.download.systemImage, value: AppTab.download) {
                 DownloadView()
-                    .padding(.bottom, usesFloatingBar && !keyboardVisible ? floatingBarHeight : 0)
                     .toolbar(usesFloatingBar ? .hidden : .automatic, for: .tabBar)
                     .accessibilityIdentifier("tab.download")
-            }
-            Tab("Queue", systemImage: AppTab.queue.systemImage, value: AppTab.queue) {
-                QueueView()
-                    .padding(.bottom, usesFloatingBar && !keyboardVisible ? floatingBarHeight : 0)
-                    .toolbar(usesFloatingBar ? .hidden : .automatic, for: .tabBar)
-                    .accessibilityIdentifier("tab.queue")
             }
             .badge(model.queueTabBadge.map { Text($0.nativeText) })
             Tab("History", systemImage: AppTab.history.systemImage, value: AppTab.history) {
                 HistoryView()
-                    .padding(.bottom, usesFloatingBar && !keyboardVisible ? floatingBarHeight : 0)
                     .toolbar(usesFloatingBar ? .hidden : .automatic, for: .tabBar)
                     .accessibilityIdentifier("tab.history")
             }
             Tab("Settings", systemImage: AppTab.settings.systemImage, value: AppTab.settings) {
                 SettingsView()
-                    .padding(.bottom, usesFloatingBar && !keyboardVisible ? floatingBarHeight : 0)
                     .toolbar(usesFloatingBar ? .hidden : .automatic, for: .tabBar)
                     .accessibilityIdentifier("tab.settings")
             }
         }
         .tabViewStyle(.sidebarAdaptable)
+        // Let rows scroll behind the material. In selection mode the inline
+        // actions reserve the bar's space through their own safe area inset.
+        .contentMargins(.bottom, visibleBarHeight > 0 && !showingSelectionBar ? visibleBarHeight : nil)
+        .environment(\.illucetFloatingBarHeight, visibleBarHeight)
         .environment(\.symbolVariants, .none)
         .toolbar(usesFloatingBar ? .hidden : .automatic, for: .tabBar)
-        .onReceive(NotificationCenter.default.publisher(for: UIResponder.keyboardWillShowNotification)) { _ in keyboardVisible = true }
-        .onReceive(NotificationCenter.default.publisher(for: UIResponder.keyboardWillHideNotification)) { _ in keyboardVisible = false }
         .overlay(alignment: .bottom) { floatingBar }
         .background(theme.background)
     }
 
     @ViewBuilder
     private var floatingBar: some View {
-        if usesFloatingBar && !keyboardVisible {
-            IllucetFloatingTabBar()
+        if usesFloatingBar && !keyboardVisible && !watching {
+            IllucetFloatingTabBar(items: AppTab.navigation, selected: model.selectedTab.root, prominent: .download,
+                                  settingsAnchor: .settings, badge: model.queueTabBadge, select: selectWorkspace)
                 .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { floatingBarHeight = $0 }
         }
     }

@@ -97,13 +97,14 @@ final class RedditPageLoader: NSObject, WKNavigationDelegate {
         continuation.resume(with: result)
     }
 
-    func webView(_ webView: WKWebView, decidePolicyFor action: WKNavigationAction,
-                 decisionHandler: @escaping (WKNavigationActionPolicy) -> Void) {
-        guard action.targetFrame?.isMainFrame == true else { decisionHandler(.allow); return }
-        guard let url = action.request.url, url.scheme == "https", MediaSite.recognize(url) == .reddit else {
-            decisionHandler(.cancel); return
-        }
-        decisionHandler(.allow)
+    func webView(_ webView: WKWebView, decidePolicyFor action: WKNavigationAction) async -> WKNavigationActionPolicy {
+        guard action.targetFrame?.isMainFrame == true else { return .allow }
+        guard let url = action.request.url else { return .cancel }
+        return Self.permitsNavigation(to: url) ? .allow : .cancel
+    }
+
+    static func permitsNavigation(to url: URL) -> Bool {
+        url.scheme == "https" && url.user == nil && url.password == nil && MediaSite.recognize(url) == .reddit
     }
 
     static let readPost = #"""

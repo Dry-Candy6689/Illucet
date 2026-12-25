@@ -21,6 +21,11 @@ struct KeychainAccountStorage: AccountSecureStorage {
         return data
     }
     func write(_ data: Data) throws {
+        if data.isEmpty {
+            let status = SecItemDelete(query as CFDictionary)
+            guard status == errSecSuccess || status == errSecItemNotFound else { throw AccountError.storageUnavailable }
+            return
+        }
         let attributes: [String: Any] = [kSecValueData as String: data,
             kSecAttrAccessible as String: kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly]
         var status = SecItemUpdate(query as CFDictionary, attributes as CFDictionary)

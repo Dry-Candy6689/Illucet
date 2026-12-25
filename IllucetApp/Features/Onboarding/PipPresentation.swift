@@ -107,8 +107,7 @@ private struct PipGuideSurface: View {
             mascotSize: dynamicType.isAccessibilitySize ? 70 : 96,
             preferredSide: step == .appearanceRow ? .below : step == .colors ? .above : nil)
         let attention = focus.map { PipGuideAttention(target: $0, mascot: placement.mascot) } ?? .forward
-        return
-        ZStack(alignment: .topTrailing) {
+        return ZStack(alignment: .topTrailing) {
             spotlight
                 .allowsHitTesting(false)
             Color.clear.contentShape(Rectangle())

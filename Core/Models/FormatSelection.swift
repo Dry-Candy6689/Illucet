@@ -1,4 +1,5 @@
 import Foundation
+import VideoToolbox
 
 enum SelectedSourceTransport: String, Equatable, Sendable {
     case directHTTP = "direct_http"
@@ -169,7 +170,8 @@ enum FormatSelection {
 
     static func applyAutomaticSelection(
         to configuration: inout DownloadConfiguration,
-        metadata: MediaMetadata
+        metadata: MediaMetadata,
+        supportsAV1: Bool = VTIsHardwareDecodeSupported(kCMVideoCodecType_AV1)
     ) {
         guard configuration.thumbnailBehavior != .thumbnailOnly, !configuration.isSubtitlesOnly else {
             configuration.selectedVideoFormatID = nil
@@ -185,11 +187,16 @@ enum FormatSelection {
 
         switch configuration.mode {
         case .videoAndAudio:
-            let eligibleVideo = eligibleVideoFormats(
+            var eligibleVideo = eligibleVideoFormats(
                 in: metadata,
                 maximumResolution: maximumResolution,
                 appleCompatible: compatible
             )
+            if configuration.container == .webm {
+                eligibleVideo.removeAll {
+                    OutputConversionPlanner.mediaCodec($0.videoCodec) != .vp9
+                }
+            }
             let eligibleAudio = eligibleAudioFormats(
                 in: metadata,
                 appleCompatible: compatible
@@ -238,6 +245,31 @@ enum FormatSelection {
                 appleCompatible: compatible
             )?.formatID
             configuration.selectedAudioFormatID = nil
+        }
+        // Apple's AV1 playback support is separate from the pinned FFmpeg
+        // decoder used for sample verification after a conversion. Never
+        // trade resolution, frame rate or HDR for a different source.
+        if configuration.videoCodec == .automatic, configuration.container == .automatic,
+           let chosen = metadata.formats.first(where: { $0.formatID == configuration.selectedVideoFormatID }),
+           OutputConversionPlanner.mediaCodec(chosen.videoCodec) == .av1,
+           let resolution = chosen.pResolution,
+           let plan = try? OutputConversionPlanner.makePlan(configuration: configuration, metadata: metadata),
+           plan.needsConversion || (plan.requiresApplePlayback && !supportsAV1) {
+            let alternatives = eligibleVideoFormats(in: metadata, maximumResolution: maximumResolution,
+                                                     appleCompatible: plan.requiresApplePlayback)
+                .filter { candidate in
+                    guard let codec = OutputConversionPlanner.mediaCodec(candidate.videoCodec) else { return false }
+                    return [.h264, .hevc, .vp9].contains(codec) &&
+                        OutputConversionPlanner.canMux(video: codec, audio: plan.expectedAudioCodec, in: plan.container) &&
+                        candidate.pResolution == resolution && candidate.isHDR == chosen.isHDR &&
+                        candidate.width == chosen.width && candidate.height == chosen.height &&
+                        (candidate.framesPerSecond ?? 0) >= (chosen.framesPerSecond ?? 0) &&
+                        candidate.hasAudio == chosen.hasAudio &&
+                        (!candidate.hasAudio || OutputConversionPlanner.mediaCodec(candidate.audioCodec) == plan.sourceAudioCodec)
+                }
+            if let alternative = sortedVideo(alternatives).first {
+                configuration.selectedVideoFormatID = alternative.formatID
+            }
         }
         configuration.formatSelectionProvenance = .automatic
     }

@@ -1034,7 +1034,20 @@ struct RecentLink: Codable, Equatable, Identifiable, Sendable {
     }
 }
 
+enum AppStartPage: String, CaseIterable, Codable, Sendable {
+    case download = "Download", upload = "Upload", watch = "Watch"
+
+    // Keep the encoded start page compatible with existing local data and backups.
+    var displayName: String { self == .watch ? "Flow" : rawValue }
+
+    init(from decoder: Decoder) throws {
+        let value = try decoder.singleValueContainer().decode(String.self)
+        self = AppStartPage(rawValue: value) ?? .download
+    }
+}
+
 struct AppSettings: Codable, Equatable, Sendable {
+    var startPage: AppStartPage? = nil
     var engines: EnginePreferences? = nil
     var siteDefaults: [String: SiteDownloadDefaults]? = nil
     var pip: PipPreferences? = nil

@@ -17,7 +17,7 @@ struct IllucetLiveActivity: Widget {
                     Text(Self.remaining(context.state, isStale: context.isStale))
                 }.font(.caption)
                 if context.isStale, let updatedAt = context.state.updatedAt {
-                    (Text("Last updated ") + Text(updatedAt, style: .time))
+                    Text("Last updated \(Text(updatedAt, style: .time))")
                         .font(.caption2).foregroundStyle(.secondary)
                 }
                 if !context.state.terminal {
@@ -39,7 +39,7 @@ struct IllucetLiveActivity: Widget {
                         if let fraction = context.isStale ? nil : context.state.fraction { ProgressView(value: fraction) }
                         Text(Self.remaining(context.state, isStale: context.isStale)).font(.caption2)
                         if context.isStale, let updatedAt = context.state.updatedAt {
-                            (Text("Last updated ") + Text(updatedAt, style: .time))
+                            Text("Last updated \(Text(updatedAt, style: .time))")
                                 .font(.caption2).foregroundStyle(.secondary)
                         }
                     }

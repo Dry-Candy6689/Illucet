@@ -14,15 +14,21 @@ enum IllucetStartupState: Equatable {
 }
 
 enum AppTab: String, CaseIterable, Identifiable {
+    case watch = "Watch"
+    case upload = "Upload"
     case download = "Download"
     case queue = "Queue"
     case history = "History"
     case settings = "Settings"
 
     var id: String { rawValue }
+    static let navigation: [Self] = [.watch, .upload, .download, .history, .settings]
+    var root: Self { self == .queue ? .download : self }
 
     var systemImage: String {
         switch self {
+        case .watch: "play.rectangle"
+        case .upload: "arrow.up.circle"
         case .download: "arrow.down.circle"
         case .queue: "list.bullet.rectangle"
         case .history: "clock.arrow.circlepath"

@@ -40,13 +40,24 @@ native_test() {
     local run_dir
     run_dir="$(mktemp -d "${TMPDIR:-/tmp}/illucet-verify.XXXXXX")"
     local derived_data="${ILLUCET_DERIVED_DATA_PATH:-$run_dir/DerivedData}"
+    local build_args=(-resultBundlePath "$run_dir/results.xcresult")
+    # Quick runs can reuse Xcode's per-checkout cache even without an override.
+    if [[ "$MODE" != quick || -n "${ILLUCET_DERIVED_DATA_PATH:-}" ]]; then
+        build_args+=(-derivedDataPath "$derived_data")
+    fi
     printf 'XCTest result bundle: %s/results.xcresult\n' "$run_dir"
-    xcodebuild -project "$ROOT/IllucetApp.xcodeproj" -scheme Illucet \
-        -destination "platform=iOS Simulator,id=$ILLUCET_SIMULATOR_ID" \
-        -derivedDataPath "$derived_data" \
-        -resultBundlePath "$run_dir/results.xcresult" test \
-        CODE_SIGNING_ALLOWED=YES CODE_SIGN_IDENTITY=- "$@"
-    verify_test_results "$run_dir/results.xcresult" "$run_dir"
+    local command=(xcodebuild -project "$ROOT/IllucetApp.xcodeproj" -scheme Illucet
+        -destination "platform=iOS Simulator,id=$ILLUCET_SIMULATOR_ID"
+        "${build_args[@]}" test CODE_SIGNING_ALLOWED=YES CODE_SIGN_IDENTITY=- "$@")
+    if [[ "$MODE" == quick ]]; then
+        if ! "${command[@]}" > "$run_dir/xcode.log" 2>&1; then
+            grep -E 'error:|recorded an issue|failed after' "$run_dir/xcode.log" | tail -15 >&2 || true
+            fail "quick checks failed. See $run_dir/xcode.log"
+        fi
+    else
+        "${command[@]}"
+    fi
+    verify_test_results "$run_dir/results.xcresult" "$run_dir" 0 "$@"
 }
 
 verify_test_results() {
@@ -55,7 +66,7 @@ verify_test_results() {
         get test-results summary --path "$result_path" > "$run_dir/summary.json"
     DEVELOPER_DIR="$DEVELOPER_DIR" xcrun xcresulttool \
         get test-results tests --path "$result_path" > "$run_dir/tests.json"
-    python3 - "$run_dir/summary.json" "$run_dir/tests.json" "$expect_live" <<'PY'
+    python3 - "$run_dir/summary.json" "$run_dir/tests.json" "$expect_live" "$MODE" "${@:4}" <<'PY'
 import json, sys
 with open(sys.argv[1], encoding="utf-8") as stream:
     summary = json.load(stream)
@@ -64,16 +75,33 @@ with open(sys.argv[2], encoding="utf-8") as stream:
 count = summary.get("totalTestCount", 0)
 if count < 1:
     raise SystemExit("verification failed: XCTest executed zero tests")
-if sys.argv[3] != "0":
+def leaves(nodes):
+    for node in nodes:
+        if node.get("nodeType") == "Test Case":
+            yield node
+        yield from leaves(node.get("children", []))
+if sys.argv[4] == "quick":
+    prefix = "-only-testing:IllucetTests/"
+    expected = sorted(arg[len(prefix):] for arg in sys.argv[5:] if arg.startswith(prefix))
+    passed = sorted(node.get("nodeIdentifier", "") for node in leaves(tests.get("testNodes", []))
+                    if node.get("result") == "Passed")
+    if (not expected or count != len(expected) or passed != expected or
+            summary.get("passedTests") != count or summary.get("skippedTests") != 0):
+        missing = sorted(set(expected) - set(passed))
+        raise SystemExit(f"Quick checks incomplete. Expected {len(expected)}, passed {len(passed)}. Missing {missing}")
+    print(f"All {count} quick checks passed, with no live requests.")
+elif sys.argv[3] != "0":
     expected = {"part13": "authorizedPart13CreatorAndSidecarSmoke()", "updater": "officialExtractorUpdateStagesActivatesAndRestoresBundled()",
                 "account": "savedAccountDownloadsAuthorizedPublicVideoAfterRelaunch()",
+                "watch": "testAuthorizedBigBuckBunnyPlayback",
+                "feed": "testAuthorizedGuestFeedAndDiscussion",
+                "channel": "testAuthorizedPublicCreatorPages",
+                "search": "testAuthorizedCreatorSearch",
+                "shorts": "authorizedShortsBuffer()",
+                "watch-stream": "authorizedWatchStream()",
+                "watch-download": "authorizedWatchDownload()",
                 "benchmark": "authorizedDownloadBenchmark()"}.get(
                     sys.argv[3], "authorizedLiveVideoDownloadSmoke()")
-    def leaves(nodes):
-        for node in nodes:
-            if node.get("nodeType") == "Test Case":
-                yield node
-            yield from leaves(node.get("children", []))
     selected = [node for node in leaves(tests.get("testNodes", []))
                 if node.get("name") == expected or expected in node.get("nodeIdentifier", "")]
     if (count != 1 or summary.get("passedTests") != 1 or
@@ -82,13 +110,36 @@ if sys.argv[3] != "0":
         raise SystemExit("verification failed: authorized live test did not pass exactly once")
     print("Authorized live test passed exactly once.")
 else:
-    print(f"XCTest executed {count} test(s).")
+    passed = summary.get("passedTests", 0)
+    skipped = summary.get("skippedTests", 0)
+    if passed < 1 or summary.get("failedTests", 0):
+        raise SystemExit("verification failed: no passing tests or a recorded failure")
+    print(f"XCTest passed {passed} of {count} tests. Skipped {skipped}.")
 PY
 }
 
 live_test() {
     local live_kind="${1:-media}"
-    local live_method="DownloadCoordinatorTests/authorizedLiveVideoDownloadSmoke()"
+    local live_method="DownloadCoordinatorTests/authorizedLiveVideoDownloadSmoke()" target="IllucetTests"
+    if [[ "$live_kind" == "watch" ]]; then
+        live_method="WatchAndUploadUITests/testAuthorizedBigBuckBunnyPlayback"
+        target="IllucetUITests"
+    elif [[ "$live_kind" == "feed" ]]; then
+        live_method="WatchAndUploadUITests/testAuthorizedGuestFeedAndDiscussion"
+        target="IllucetUITests"
+    elif [[ "$live_kind" == "channel" ]]; then
+        live_method="WatchAndUploadUITests/testAuthorizedPublicCreatorPages"
+        target="IllucetUITests"
+    elif [[ "$live_kind" == "search" ]]; then
+        live_method="WatchAndUploadUITests/testAuthorizedCreatorSearch"
+        target="IllucetUITests"
+    elif [[ "$live_kind" == "shorts" ]]; then
+        live_method="WatchTests/authorizedShortsBuffer()"
+    elif [[ "$live_kind" == "watch-download" ]]; then
+        live_method="WatchTests/authorizedWatchDownload()"
+    elif [[ "$live_kind" == "watch-stream" ]]; then
+        live_method="WatchTests/authorizedWatchStream()"
+    fi
     [[ "$live_kind" != "updater" ]] || live_method="EmbeddedRuntimeTests/officialExtractorUpdateStagesActivatesAndRestoresBundled()"
     [[ "$live_kind" != "part13" ]] || live_method="DownloadCoordinatorTests/authorizedPart13CreatorAndSidecarSmoke()"
     [[ "$live_kind" != "benchmark" ]] || live_method="DownloadCoordinatorTests/authorizedDownloadBenchmark()"
@@ -120,10 +171,24 @@ source, destination, config, kind = sys.argv[1:]
 shutil.copy2(source, destination)
 with open(destination, "rb") as stream:
     run = plistlib.load(stream)
-tests = run.get("IllucetTests")
+tests = run.get("IllucetUITests" if kind in ("watch", "feed", "channel", "search") else "IllucetTests")
 if not isinstance(tests, dict) or not isinstance(tests.get("EnvironmentVariables"), dict):
-    raise SystemExit(".xctestrun is missing IllucetTests.EnvironmentVariables")
-if kind == "part13":
+    raise SystemExit(".xctestrun is missing test EnvironmentVariables")
+if kind == "watch":
+    tests["EnvironmentVariables"]["ILLUCET_WATCH_LIVE"] = "1"
+elif kind == "feed":
+    tests["EnvironmentVariables"]["ILLUCET_FEED_LIVE"] = "1"
+    if os.environ.get("ILLUCET_CHANNEL_LIVE") == "1":
+        tests["EnvironmentVariables"]["ILLUCET_CHANNEL_LIVE"] = "1"
+elif kind == "channel":
+    tests["EnvironmentVariables"]["ILLUCET_CHANNEL_PAGES_LIVE"] = "1"
+elif kind in ("search", "shorts"):
+    tests["EnvironmentVariables"]["ILLUCET_" + kind.upper() + "_LIVE"] = "1"
+elif kind == "watch-download":
+    tests["EnvironmentVariables"]["ILLUCET_WATCH_DOWNLOAD_LIVE"] = "1"
+elif kind == "watch-stream":
+    tests["EnvironmentVariables"]["ILLUCET_WATCH_STREAM_LIVE"] = "1"
+elif kind == "part13":
     tests["EnvironmentVariables"]["ILLUCET_PART13_LIVE"] = "1"
 elif kind == "updater":
     channel = os.environ.get("ILLUCET_UPDATER_CHANNEL", "Nightly")
@@ -161,7 +226,7 @@ PY
     xcodebuild -xctestrun "$live_xctestrun" \
         -destination "platform=iOS Simulator,id=$ILLUCET_SIMULATOR_ID" \
         -resultBundlePath "$run_dir/results.xcresult" test-without-building \
-        "-only-testing:IllucetTests/$live_method"
+        "-only-testing:$target/$live_method"
     verify_test_results "$run_dir/results.xcresult" "$run_dir" "$live_kind"
 }
 
@@ -185,10 +250,38 @@ case "$MODE" in
     static)
         static
         ;;
-        simulator)
+    quick)
+        # Keep every check independent of external services and user accounts.
+        native_test -parallel-testing-enabled NO \
+            '-only-testing:IllucetTests/MediaConversionTests/audioSeeksAndQuietAACTargetsStayVerifiable()' \
+            '-only-testing:IllucetTests/MediaFeatureTests/manualTrimSupportsAccurateAndFastKeyframeModes()' \
+            '-only-testing:IllucetTests/MediaFeatureTests/boundedProbeRejectsDamageBeforeTheFirstVisibleTrimFrame()' \
+            '-only-testing:IllucetTests/SubtitleSidecarTests/convertsRealVTTToSequentialSRT()' \
+            '-only-testing:IllucetTests/YouTubeUploadTests/customizationSendsOnlySupportedMetadataAndPreservesLegacyDefaults()' \
+            '-only-testing:IllucetTests/OutputCorrectnessTests/convertedAutomaticVideoKeepsQualityAndWebMRequiresCompatibleVideo()' \
+            '-only-testing:IllucetTests/OutputCorrectnessTests/automaticMP4AvoidsUnsupportedAV1WithoutReducingQuality()' \
+            '-only-testing:IllucetTests/DownloadCoordinatorTests/nativeProcessingCancellationStaysCancelledWithoutFailureHistory()' \
+            '-only-testing:IllucetTests/DownloadCoordinatorTests/thumbnailOnlyPipelineSkipsMediaResolutionAndProcessing()' \
+            '-only-testing:IllucetTests/SavedOutputAccessTests/storageSummaryWalksEachFolderOnce()' \
+            '-only-testing:IllucetTests/SavedOutputAccessTests/storageSummaryIsDeferredAndReusedUntilAnExplicitRefresh()' \
+            '-only-testing:IllucetTests/SavedOutputAccessTests/aLateStorageScanCannotReplaceANewerMeasurement()' \
+            '-only-testing:IllucetTests/SavedOutputAccessTests/repeatedSettingsNotificationsScheduleOneSavePerEdit()' \
+            '-only-testing:IllucetTests/WatchTests/artworkRequestsShareFallbacksAndRespectCancellation()' \
+            '-only-testing:IllucetTests/WatchTests/volumeCaptionsRestoreTheOriginalChoiceAndRespectManualOverrides()'
+        ;;
+    simulator)
         static
         native_test \
             -only-testing:IllucetTests \
+            '-skip-testing:IllucetTests/EmbeddedRuntimeTests/explicitEmbeddedRuntimeProofReclassifiesKnownFailures()' \
+            '-skip-testing:IllucetTests/EmbeddedRuntimeTests/authorizedExternalAssetRefresh()' \
+            '-skip-testing:IllucetTests/EmbeddedRuntimeTests/authorizedRedditGuestConnection()' \
+            '-skip-testing:IllucetTests/EmbeddedRuntimeTests/authorizedRedditGuestBrowser()' \
+            '-skip-testing:IllucetTests/DownloadCoordinatorTests/authorizedLocalProofTokenDownload()' \
+            '-skip-testing:IllucetTests/DownloadCoordinatorTests/authorizedMultiSiteDownloadSmoke()' \
+            '-skip-testing:IllucetTests/WatchTests/authorizedShortsBuffer()' \
+            '-skip-testing:IllucetTests/WatchTests/authorizedWatchDownload()' \
+            '-skip-testing:IllucetTests/WatchTests/authorizedWatchStream()' \
             '-skip-testing:IllucetTests/DownloadCoordinatorTests/authorizedLiveDownloaderSmoke(_:)' \
             '-skip-testing:IllucetTests/DownloadCoordinatorTests/authorizedLiveVideoDownloadSmoke()' \
             '-skip-testing:IllucetTests/DownloadCoordinatorTests/authorizedDownloadBenchmark()' \
@@ -205,6 +298,34 @@ case "$MODE" in
     part13-live)
         live_test part13
         ;;
+    watch-live)
+        [[ "${ILLUCET_WATCH_LIVE:-0}" == 1 ]] || fail "set ILLUCET_WATCH_LIVE=1 to opt in to public Big Buck Bunny playback"
+        live_test watch
+        ;;
+    feed-live)
+        [[ "${ILLUCET_FEED_LIVE:-0}" == 1 ]] || fail "set ILLUCET_FEED_LIVE=1 to opt in to guest previews, public comments and the sample Short"
+        live_test feed
+        ;;
+    channel-live)
+        [[ "${ILLUCET_CHANNEL_PAGES_LIVE:-0}" == 1 ]] || fail "set ILLUCET_CHANNEL_PAGES_LIVE=1 to opt in to read-only Veritasium channel pages"
+        live_test channel
+        ;;
+    search-live)
+        [[ "${ILLUCET_SEARCH_LIVE:-0}" == 1 ]] || fail "set ILLUCET_SEARCH_LIVE=1 to opt in to public search and creator results"
+        live_test search
+        ;;
+    shorts-live)
+        [[ "${ILLUCET_SHORTS_LIVE:-0}" == 1 ]] || fail "set ILLUCET_SHORTS_LIVE=1 to opt in to buffering three public Shorts"
+        live_test shorts
+        ;;
+    watch-download-live)
+        [[ "${ILLUCET_WATCH_DOWNLOAD_LIVE:-0}" == 1 ]] || fail "set ILLUCET_WATCH_DOWNLOAD_LIVE=1 to opt in to a guest Big Buck Bunny download from Watch"
+        live_test watch-download
+        ;;
+    watch-stream-live)
+        [[ "${ILLUCET_WATCH_STREAM_LIVE:-0}" == 1 ]] || fail "set ILLUCET_WATCH_STREAM_LIVE=1 to opt in to public Big Buck Bunny stream playback"
+        live_test watch-stream
+        ;;
     updater-live)
         static
         config="${ILLUCET_AUTHORIZED_LIVE_TEST_CONFIG_PATH:-}"
@@ -218,6 +339,6 @@ case "$MODE" in
         live_test account
         ;;
     *)
-        fail "usage: Scripts/verify.sh {static|simulator|live|benchmark|part13-live|updater-live|account-live}"
+        fail "usage: Scripts/verify.sh {static|quick|simulator|live|benchmark|part13-live|updater-live|account-live|watch-live|feed-live|search-live|shorts-live|channel-live|watch-stream-live|watch-download-live}"
         ;;
 esac

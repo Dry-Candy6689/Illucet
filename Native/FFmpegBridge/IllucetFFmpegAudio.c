@@ -760,12 +760,21 @@ IllucetFFmpegStatus illucet_ffmpeg_transcode_audio(
         );
         goto cleanup;
     }
-    if (request->channels > 0 || decoder->ch_layout.nb_channels <= 0) {
+    // A basic WAV header supplies a channel count but no speaker mask.
+    // Encoders such as libmp3lame require a named mono or stereo layout.
+    // Leave explicit layouts and unspecified surround assignments intact.
+    AVChannelLayout input_layout = decoder->ch_layout;
+    if (input_layout.nb_channels <= 0) {
+        av_channel_layout_default(&input_layout, channels);
+    } else if (input_layout.order == AV_CHANNEL_ORDER_UNSPEC && input_layout.nb_channels <= 2) {
+        av_channel_layout_default(&input_layout, input_layout.nb_channels);
+    }
+    if (request->channels > 0) {
         av_channel_layout_default(&encoder->ch_layout, channels);
     } else {
         result = av_channel_layout_copy(
             &encoder->ch_layout,
-            &decoder->ch_layout
+            &input_layout
         );
         if (result < 0) {
             status = illucet_av_error(
@@ -838,10 +847,6 @@ IllucetFFmpegStatus illucet_ffmpeg_transcode_audio(
         goto cleanup;
     }
 
-    AVChannelLayout input_layout = decoder->ch_layout;
-    if (input_layout.nb_channels <= 0) {
-        av_channel_layout_default(&input_layout, channels);
-    }
     result = swr_alloc_set_opts2(
         &transcode.resampler,
         &encoder->ch_layout,

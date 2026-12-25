@@ -71,6 +71,42 @@ static const char *illucet_stream_type(const AVStream *stream) {
     return name != NULL ? name : "unknown";
 }
 
+// AAC-LC can represent a silent frame in four bytes (mono) or six (stereo).
+// Count only full-size timed frames in a complete, already loaded sample
+// index. No extra media reads, decoder passes or guesses from a few samples.
+static int64_t illucet_active_aac_bit_rate(AVStream *stream) {
+    const AVCodecParameters *codec = stream->codecpar;
+    int channels = codec->ch_layout.nb_channels;
+    if (codec->codec_id != AV_CODEC_ID_AAC || codec->profile != AV_PROFILE_AAC_LOW
+        || channels < 1 || channels > 2 || codec->sample_rate <= 0
+        || stream->time_base.num != 1 || stream->time_base.den != codec->sample_rate) {
+        return 0;
+    }
+    int count = avformat_index_get_entries_count(stream);
+    if (count < 2 || count > 1048576 || count != stream->nb_frames) {
+        return 0;
+    }
+    int active = 0;
+    int64_t bytes = 0;
+    int64_t last = 0;
+    for (int i = 0; i < count; i++) {
+        const AVIndexEntry *entry = avformat_index_get_entry(stream, i);
+        if (!entry || entry->size <= 0 || entry->timestamp == AV_NOPTS_VALUE
+            || (i && (last > INT64_MAX - 1024 || entry->timestamp != last + 1024))) {
+            return 0;
+        }
+        last = entry->timestamp;
+        if (entry->size > (channels == 1 ? 4 : 6)) {
+            bytes += entry->size;
+            active++;
+        }
+    }
+    if (active == count || active == 0) {
+        return 0;
+    }
+    return av_rescale(bytes, 8LL * codec->sample_rate, 1024LL * active);
+}
+
 static bool illucet_video_parameters_are_hdr(
     const AVCodecParameters *parameters
 ) {
@@ -378,7 +414,8 @@ static IllucetFFmpegStatus illucet_run_structural_inspection(
             "Cannot seek to the media head for structural inspection"
         );
     }
-    avformat_flush(format);
+    // Seeking already resets the demuxer. A second flush loses the sample
+    // position established by MP3 and PCM seeks and restarts their PTS at 0.
 
     bool head_eof = false;
     bool byte_limit_reached = false;
@@ -455,7 +492,6 @@ static IllucetFFmpegStatus illucet_run_structural_inspection(
         );
     }
     inspection->tail_seek_succeeded = true;
-    avformat_flush(format);
 
     int64_t primary_packets_before_tail = 0;
     for (unsigned int index = 0; index < format->nb_streams; index++) {
@@ -743,12 +779,15 @@ static IllucetFFmpegStatus illucet_decode_representative_windows(
                 avcodec_flush_buffers(decoders[index]);
             }
         }
+        // A cut can depend on a keyframe before its visible timeline.
+        // For the first sample forbid a forward seek to the next keyframe,
+        // which would skip a damaged opening. Keep the same packet budget.
         int seek_result = avformat_seek_file(
             format,
             -1,
-            start,
+            window == 0 ? INT64_MIN : start,
             targets[window],
-            end,
+            window == 0 ? start : end,
             AVSEEK_FLAG_BACKWARD
         );
         if (seek_result < 0) {
@@ -767,7 +806,6 @@ static IllucetFFmpegStatus illucet_decode_representative_windows(
                 "Cannot seek to a representative decode window"
             );
         }
-        avformat_flush(format);
         int64_t window_seek_position = format->pb != NULL
             ? avio_tell(format->pb)
             : -1;
@@ -1544,6 +1582,10 @@ IllucetFFmpegStatus illucet_ffmpeg_probe_json_with_class(
         illucet_json_string(&print, illucet_stream_type(stream));
         av_bprintf(&print, ",\"codec\":");
         illucet_json_string(&print, avcodec_get_name(parameters->codec_id));
+        int64_t active_aac_rate = illucet_active_aac_bit_rate(stream);
+        if (active_aac_rate > 0) {
+            av_bprintf(&print, ",\"activeAACBitRate\":%" PRId64, active_aac_rate);
+        }
         av_bprintf(&print, ",\"codecLongName\":");
         illucet_json_string(
             &print,

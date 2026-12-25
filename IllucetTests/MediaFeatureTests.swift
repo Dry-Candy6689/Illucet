@@ -978,6 +978,41 @@ struct MediaFeatureTests {
     }
 
     @Test
+    func boundedProbeRejectsDamageBeforeTheFirstVisibleTrimFrame() async throws {
+        let root = try makeRoot("TrimHead")
+        defer { try? FileManager.default.removeItem(at: root) }
+        let input = root.appending(path: "source.mp4")
+        let cut = root.appending(path: "cut.mp4")
+        try await writeStaticVideo(to: input)
+        try await AVFoundationMediaEditor.trim(
+            inputURL: input, outputURL: cut,
+            range: MediaTrimRange(startSeconds: 0.2, endSeconds: 1.8),
+            mode: .fastKeyframe, codec: .h264, videoBitRate: nil,
+            frameRate: 30, isHDR: false, audioSampleRate: nil,
+            audioChannelCount: nil, audioBitRate: nil, container: .mp4,
+            fastStart: true, metadata: .empty, preserveMetadata: false,
+            operationID: UUID(), progress: { _ in }
+        )
+        let processor = NativeFFmpegMediaProcessor()
+        _ = try await processor.probe(cut, verificationClass: .boundedStrong)
+
+        // Damage the first keyframe in this video-only fixture without
+        // changing the container, timestamps, later keyframe or file size.
+        var bytes = try Data(contentsOf: cut)
+        let chunk = try #require(bytes.range(of: Data("stco".utf8)))
+        let offset = chunk.upperBound + 8
+        try #require(bytes.count >= offset + 4)
+        let first = bytes[offset ..< offset + 4].reduce(0) { $0 * 256 + Int($1) }
+        try #require(first > 0 && first + 4 <= bytes.count)
+        bytes.resetBytes(in: first ..< first + 4)
+        try bytes.write(to: cut)
+        _ = try await processor.probe(cut, verificationClass: .fastStructural)
+        await #expect(throws: MediaProcessorError.self) {
+            _ = try await processor.probe(cut, verificationClass: .boundedStrong)
+        }
+    }
+
+    @Test
     func manualTrimSupportsAccurateAndFastKeyframeModes() async throws {
         let root = try makeRoot("ManualTrim")
         defer { try? FileManager.default.removeItem(at: root) }
@@ -998,7 +1033,7 @@ struct MediaFeatureTests {
         let accurate = try await workflow.trim(
             mediaURL: source,
             inputProbe: sourceProbe,
-            plan: burnInH264Plan(),
+            plan: burnInH264Plan(preserveAudio: true),
             range: MediaTrimRange(startSeconds: 0.25, endSeconds: 1.6),
             mode: .accurate,
             metadata: metadata,
@@ -1007,6 +1042,10 @@ struct MediaFeatureTests {
             operationID: UUID(),
             progress: { _ in }
         )
+        let originalAudio = try #require(sourceProbe.streams.first { $0.kind == .audio }?.audio)
+        let trimmedAudio = try #require(accurate.probe.streams.first { $0.kind == .audio }?.audio)
+        #expect(trimmedAudio.channelCount == originalAudio.channelCount)
+        #expect(trimmedAudio.sampleRate == originalAudio.sampleRate)
         #expect(abs((accurate.probe.durationSeconds ?? 0) - 1.35) <= 0.08)
         #expect(
             accurate.probe.verificationEvidence?.verificationClass
@@ -1042,7 +1081,7 @@ struct MediaFeatureTests {
             mediaURL: accurate.fileURL,
             inputProbe: accurate.probe,
             plan: burnInH264Plan(),
-            range: MediaTrimRange(startSeconds: 0, endSeconds: 0.8),
+            range: MediaTrimRange(startSeconds: 0.2, endSeconds: 1.0),
             mode: .fastKeyframe,
             metadata: metadata,
             settings: settings,
@@ -1050,8 +1089,14 @@ struct MediaFeatureTests {
             operationID: UUID(),
             progress: { _ in }
         )
-        #expect((fast.probe.durationSeconds ?? 0) > 0)
-        #expect((fast.probe.durationSeconds ?? 0) <= 1.8)
+        #expect(fast.probe.verificationEvidence?.verificationClass == .boundedStrong)
+        #expect(fast.probe.verificationEvidence?.fullDecodePerformed == false)
+        let decoded = try await processor.probeFullyDecoding(fast.fileURL)
+        #expect(abs((decoded.durationSeconds ?? 0) - 0.8) <= 0.08)
+        #expect(decoded.streams.first { $0.kind == .video }?.decodedFrames == 24)
+        for (key, expected) in metadataPolicy.expectedValues {
+            #expect(fast.probe.metadata[key] == expected)
+        }
         #expect(MediaCodec.h264.matches(probeCodec: fast.probe.streams.first {
             $0.kind == .video
         }?.codecName))
@@ -2123,7 +2168,7 @@ struct MediaFeatureTests {
         }
     }
 
-    private func burnInH264Plan() -> OutputPlan {
+    private func burnInH264Plan(preserveAudio: Bool = false) -> OutputPlan {
         OutputPlan(
             mode: .videoAndAudio,
             containerChoice: .mp4,
@@ -2140,8 +2185,8 @@ struct MediaFeatureTests {
             expectedDimensions: MediaDimensions(width: 320, height: 180),
             expectedFrameRate: 30,
             expectedHDR: false,
-            expectedSampleRate: 48_000,
-            expectedChannelCount: 2,
+            expectedSampleRate: preserveAudio ? nil : 48_000,
+            expectedChannelCount: preserveAudio ? nil : 2,
             expectedAudioBitRate: nil,
             expectedVideoStreams: 1 ... 1,
             expectedAudioStreams: 1 ... 1,

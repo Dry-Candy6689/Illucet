@@ -1,4 +1,5 @@
 import Foundation
+import os
 import Testing
 @testable import Illucet
 
@@ -169,6 +170,91 @@ struct SavedOutputAccessTests {
             under: URL(fileURLWithPath: "/var/mobile/Documents")) == nil)
     }
 
+    @Test
+    func storageSummaryWalksEachFolderOnce() async throws {
+        let visits = OSAllocatedUnfairLock(initialState: [URL]())
+        let fixture = try AccessFixture()
+        defer { fixture.cleanup() }
+        _ = try fixture.write("Films/one.mp4", under: fixture.downloads)
+        _ = try fixture.write("Films/.details.json", under: fixture.downloads)
+        _ = try fixture.write("Other/two.wav", under: fixture.documents)
+        _ = try fixture.write("Other/three.txt", under: fixture.documents)
+        _ = try fixture.write("Work/.parts/test.bin", under: fixture.temporary)
+        _ = try fixture.write("Diagnostics.json", under: fixture.root)
+        let store = StorageManager(fileManager: CountingStorageFileManager(visits), documentsURL: fixture.documents,
+            temporaryURL: fixture.temporary, applicationSupportURL: fixture.root, capacity: { _ in 5678 })
+        let result = await store.snapshot()
+        #expect(result.availableBytes == 5678)
+        #expect(result.appDocumentsBytes == 12)
+        #expect(result.mediaBytes == 6)
+        #expect(result.temporaryBytes == 3)
+        #expect(result.breakdown?.activityLogBytes == 3)
+        #expect(result.breakdown?.savedDownloadsBytes == 6)
+        #expect(result.breakdown?.otherDocuments.map(\.byteCount) == [6])
+        #expect(result.breakdown?.temporaryEntries.map(\.byteCount) == [3])
+        let visited = visits.withLock { $0 }
+        #expect(visited.count == 7)
+        #expect(Set(visited).count == visited.count)
+    }
+
+    @Test @MainActor
+    func storageSummaryIsDeferredAndReusedUntilAnExplicitRefresh() async throws {
+        let fixture = try AccessFixture()
+        defer { fixture.cleanup() }
+        let storage = StorageManager(documentsURL: fixture.documents, temporaryURL: fixture.temporary,
+            capacity: { _ in 123_456 })
+        let model = IllucetAppModel(persistence: IllucetPersistence(rootURL: fixture.root.appending(path: "State")),
+            fixtureModeOverride: true, storageManager: storage)
+        defer { model.saveTask?.cancel(); model.storageRefreshTask?.cancel() }
+        for _ in 0..<200 where model.startupState.blocksInteraction { try await Task.sleep(for: .milliseconds(10)) }
+        try #require(!model.startupState.blocksInteraction)
+        #expect(model.storage.availableBytes == 123_456)
+        #expect(model.storageRefreshedAt == nil)
+        #expect(model.storageRefreshGeneration == 0)
+        model.requestStorageSummaryIfNeeded()
+        model.requestStorageSummaryIfNeeded()
+        await model.storageRefreshTask?.value
+        let measured = try #require(model.storageRefreshedAt)
+        #expect(model.storageRefreshGeneration == 1)
+        _ = try fixture.write("updated.mp4", under: fixture.downloads)
+        model.requestStorageSummaryIfNeeded(now: measured.addingTimeInterval(2))
+        #expect(model.storageRefreshGeneration == 1)
+        model.requestStorageSummaryIfNeeded(now: measured.addingTimeInterval(11))
+        await model.storageRefreshTask?.value
+        #expect(model.storageRefreshGeneration == 2)
+        #expect(model.storage.appDocumentsBytes == 3)
+        _ = try fixture.write("next.mp4", under: fixture.downloads)
+        await model.refreshStorage()
+        #expect(model.storage.appDocumentsBytes == 6)
+        #expect(model.storageRefreshGeneration == 3)
+    }
+
+    @Test @MainActor
+    func repeatedSettingsNotificationsScheduleOneSavePerEdit() async throws {
+        let fixture = try AccessFixture()
+        defer { fixture.cleanup() }
+        let model = IllucetAppModel(persistence: IllucetPersistence(rootURL: fixture.root.appending(path: "State")),
+            fixtureModeOverride: true)
+        defer { model.saveTask?.cancel(); model.storageRefreshTask?.cancel() }
+        for _ in 0..<200 where model.startupState.blocksInteraction { try await Task.sleep(for: .milliseconds(10)) }
+        try #require(!model.startupState.blocksInteraction)
+        var options = model.settings.engines ?? .init()
+        options.removeImageMetadata.toggle()
+        model.settings.engines = options
+        model.settingsChanged()
+        let first = try #require(model.saveTask)
+        model.settingsChanged()
+        #expect(model.saveTask == first)
+        #expect(!first.isCancelled)
+        #expect(model.snapshot.settings.engines?.removeImageMetadata == options.removeImageMetadata)
+        options.removeImageMetadata.toggle()
+        model.settings.engines = options
+        model.settingsChanged()
+        #expect(first.isCancelled)
+        #expect(model.saveTask != first)
+        #expect(model.snapshot.settings.engines?.removeImageMetadata == options.removeImageMetadata)
+    }
+
     @Test @MainActor
     func aLateStorageScanCannotReplaceANewerMeasurement() async throws {
         let fixture = try AccessFixture()
@@ -283,6 +369,20 @@ private struct AccessFixture {
             }, securityScope: .init(startAccessing: { _ in spy.start() }, stopAccessing: { _ in spy.stop() }))
     }
     func cleanup() { try? FileManager.default.removeItem(at: root) }
+}
+
+private final class CountingStorageFileManager: FileManager, @unchecked Sendable {
+    private let visits: OSAllocatedUnfairLock<[URL]>
+    init(_ visits: OSAllocatedUnfairLock<[URL]>) {
+        self.visits = visits
+        super.init()
+    }
+
+    override func contentsOfDirectory(at url: URL, includingPropertiesForKeys keys: [URLResourceKey]?,
+                                      options mask: FileManager.DirectoryEnumerationOptions = []) throws -> [URL] {
+        visits.withLock { $0.append(url.standardizedFileURL) }
+        return try super.contentsOfDirectory(at: url, includingPropertiesForKeys: keys, options: mask)
+    }
 }
 
 private final class AccessScopeSpy: @unchecked Sendable {

@@ -223,11 +223,17 @@ struct BulkItemOptionsView: View {
     }
 }
 
+extension MediaSite {
+    var sourceIcon: Image {
+        self == .youtube ? Image(systemName: "video") : Image("SiteLogo-\(rawValue)")
+    }
+}
+
 struct SiteSourceLabel: View {
     let site: MediaSite
     var body: some View {
         HStack(spacing: 9) {
-            Image("SiteLogo-\(site.rawValue)").renderingMode(.template).resizable().scaledToFit()
+            site.sourceIcon.renderingMode(.template).resizable().scaledToFit()
                 .frame(width: 24, height: 24).foregroundStyle(.primary).accessibilityHidden(true)
             Text(site.name).font(.subheadline.weight(.semibold))
         }

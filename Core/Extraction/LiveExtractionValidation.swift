@@ -155,11 +155,11 @@ enum LiveExtractionValidator {
     static let expectedEJSVersion = DependencyVersions.ejs
     static let expectedQuickJSVersion = DependencyVersions.quickJS
     static let expectedEJSCoreSHA3512 =
-        "ee5b307d07f55e91e4723edf5ac205cc877a474187849d757dc1322e38427b1"
-        + "57a9d706d510c1723d3670f98e5a3f8cbcde77874a80406bd7204bc9fea30f283"
+        "cd871f794977551e678f0a4ab4be2200210ebdc6a577778c66ffc93b890ed95a"
+        + "ce74f4c861d308e8624fd53330bb658ef2a593b2c84a636bab2bfa945ceb9ac2"
     static let expectedEJSLibrarySHA3512 =
-        "8420c259ad16e99ce004e4651ac1bcabb53b4457bf5668a97a9359be9a998a7"
-        + "89fee8ab124ee17f91a2ea8fd84e0f2b2fc8eabcaf0b16a186ba734cf422ad053"
+        "598d95a352b2dbdd2717ae55345ecb3518a1477dcec6793146871981c499bafe"
+        + "2febc192374db02084c9be17b6f79be63d77ce5bf891ea05a621b7f4c8a7fbbb"
 
     static func validate(
         _ extraction: LiveMetadataExtraction,

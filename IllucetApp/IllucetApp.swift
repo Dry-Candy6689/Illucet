@@ -10,11 +10,27 @@ final class IllucetApplicationDelegate:
         UNUserNotificationCenter.current().delegate = self
         return true
     }
-    nonisolated func userNotificationCenter(_ center: UNUserNotificationCenter, didReceive response: UNNotificationResponse) async {
+
+    // UIKit updates its restoration snapshot from this completion handler.
+    // The async delegate shim can return on a background thread on iOS 27.
+    nonisolated func userNotificationCenter(
+        _ center: UNUserNotificationCenter, didReceive response: UNNotificationResponse,
+        withCompletionHandler completionHandler: @escaping @Sendable () -> Void
+    ) {
         let info = response.notification.request.content.userInfo
-        await IllucetApplicationServices.model.openDownloadNotification(
-            jobID: (info["job_id"] as? String).flatMap(UUID.init(uuidString:)),
-            requestID: (info["request_id"] as? String).flatMap(UUID.init(uuidString:)))
+        let uploadID = (info["upload_id"] as? String).flatMap(UUID.init(uuidString:))
+        let jobID = (info["job_id"] as? String).flatMap(UUID.init(uuidString:))
+        let requestID = (info["request_id"] as? String).flatMap(UUID.init(uuidString:))
+        Task { @MainActor in
+            defer { completionHandler() }
+            let model = IllucetApplicationServices.model
+            if let uploadID {
+                model.uploads.focus = uploadID
+                model.selectedTab = .upload
+            } else {
+                await model.openDownloadNotification(jobID: jobID, requestID: requestID)
+            }
+        }
     }
 
     func application(
@@ -22,7 +38,7 @@ final class IllucetApplicationDelegate:
         handleEventsForBackgroundURLSession identifier: String,
         completionHandler: @escaping () -> Void
     ) {
-        guard identifier == AppIdentity.backgroundSessionIdentifier else {
+        guard identifier == AppIdentity.backgroundSessionIdentifier || identifier == AppIdentity.uploadSessionIdentifier else {
             completionHandler()
             return
         }
@@ -30,6 +46,13 @@ final class IllucetApplicationDelegate:
             sessionIdentifier: identifier,
             completion: completionHandler
         )
+        if identifier == AppIdentity.uploadSessionIdentifier {
+            let uploads = IllucetApplicationServices.model.uploads
+            uploads.start()
+            if uploads.storageBlocked {
+                BackgroundSessionEventBroker.shared.finishEvents(sessionIdentifier: identifier)
+            }
+        }
     }
 }
 
@@ -45,6 +68,7 @@ struct IllucetApp: App {
                 .preferredColorScheme(model.preferredColorScheme)
                 .modifier(IllucetAppearanceModifier(settings: model.settings))
                 .onAppear {
+                    model.uploads.start()
                     UIDevice.current.isBatteryMonitoringEnabled = true
                     updatePowerState()
                 }
@@ -111,6 +135,8 @@ private struct IllucetSceneLifecycle: ViewModifier {
         model.sceneActivityChanged(id: sceneID, active: phase.permitsDownloadExecution)
         if phase == .background { needsClipboardCheck = true }
         if phase == .active {
+            model.uploads.start()
+            Task { await model.uploads.refreshProcessing() }
             Task { await model.refreshNotificationAuthorization() }
             let state = UIDevice.current.batteryState
             Task { await model.coordinator.updatePowerState(connected: state == .charging || state == .full) }

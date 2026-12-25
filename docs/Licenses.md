@@ -4,18 +4,18 @@ Illucet's original code is licensed under [GPL-3.0](../LICENSE), copyright 2026 
 
 | Component | Pinned version | License in pinned artifact | Notes |
 | --- | --- | --- | --- |
-| CPython | 3.15.2 | Python Software Foundation License and historical notices | Full text is bundled at `python/lib/python3.15/LICENSE.txt`. |
-| yt-dlp | 2026.11.04.232659 | Unlicense | Pure Python; pinned wheel license is under its `.dist-info/licenses` directory. |
-| yt-dlp EJS | 0.8.0 | Unlicense AND MIT AND ISC | Metadata covers EJS plus its bundled JavaScript dependencies. |
-| QuickJS-ng | 0.18.0 | MIT | Copyright/permission notice is present in the pinned amalgamation header. |
-| FFmpeg | 9.0.2 | LGPL 2.1-or-later for this configuration | `--enable-gpl`, `--enable-nonfree`, and GPL external codecs are not enabled. |
-| LAME | 4.0 | LGPL-2.0-or-later | Linked statically for MP3 encoding. Keep acknowledgment and relinking materials. |
-| certifi CA bundle | 2026.10.23 | Mozilla Public License 2.0 | The bundled certificate data carries the pinned wheel notice. |
+| CPython | 3.15.3 | Python Software Foundation License and historical notices | Full text is bundled at `python/lib/python3.15/LICENSE.txt`. |
+| yt-dlp | 2026.12.22.232701 | Unlicense | Pure Python; pinned wheel license is under its `.dist-info/licenses` directory. |
+| yt-dlp EJS | 0.9.0 | Unlicense AND MIT AND ISC | Metadata covers EJS plus its bundled JavaScript dependencies. |
+| QuickJS-ng | 0.19.0 | MIT | Copyright/permission notice is present in the pinned amalgamation header. |
+| FFmpeg | 9.0.3 | LGPL 2.1-or-later for this configuration | `--enable-gpl`, `--enable-nonfree`, and GPL external codecs are not enabled. |
+| LAME | 4.1 | LGPL-2.0-or-later | Linked statically for MP3 encoding. Keep acknowledgment and relinking materials. |
+| certifi CA bundle | 2026.11.20 | Mozilla Public License 2.0 | The bundled certificate data carries the pinned wheel notice. |
 | aria2 | 1.37.0 | GPL-2.0-or-later, used under GPL-3.0 in this combination | HTTP/HTTPS-only static library; pinned source and build scripts included. |
-| Instaloader | 4.16 | MIT | Instagram post extraction. The separately bundled packages retain the wheel hash and notices. |
+| Instaloader | 4.16.1 | MIT | Instagram post extraction. The separately bundled packages retain the wheel hash and notices. |
 | BgUtils | 4.0.3 | MIT | Local YouTube proof tokens. Exact source, package and bundle pins are in `Config/TokenProvider.json`. |
 | Requests | 2.34.2 | Apache-2.0 | Pure-Python image extraction networking. |
-| urllib3 / idna / charset-normalizer | 2.8.0 / 3.20 / 3.5.2 | MIT / BSD-3-Clause / MIT | Exact universal-wheel pins are in `Config/ImageDependencies.json`; license texts accompany the wheels. |
+| urllib3 / idna / charset-normalizer | 2.8.1 / 3.22 / 3.5.3 | MIT / BSD-3-Clause / MIT | Exact universal-wheel pins are in `Config/ImageDependencies.json`; license texts accompany the wheels. |
 
 Site glyphs are from [Simple Icons](https://github.com/simple-icons/simple-icons),
 distributed under [CC0](https://github.com/simple-icons/simple-icons/blob/develop/LICENSE.md).
@@ -26,13 +26,13 @@ unused GPL command-line programs in source archives are not bundled app librarie
 
 | Library | Version | Applicable library license |
 | --- | --- | --- |
-| OpenSSL | 3.5.9 | Apache-2.0 |
+| OpenSSL | 3.5.10 | Apache-2.0 |
 | bzip2 | 1.0.8 | bzip2 license (BSD-style) |
 | libffi | 3.4.7 | MIT |
 | mpdecimal | 4.0.0 | BSD-2-Clause |
 | liblzma (XZ) | 5.6.4 | 0BSD |
-| zstd | 1.5.7 | BSD-3-Clause option of BSD/GPL dual license |
-| Expat in CPython | 2.9.0 | MIT |
+| zstd | 1.6.0 | BSD-3-Clause option of BSD/GPL dual license |
+| Expat in CPython | 2.11.0 | MIT |
 | HACL* in CPython | `8ba599b2f6c9701b3dc961db895b0856a2210f76` | MIT |
 | CPython Apple source-dependency recipes | Pinned commits | MIT with build-source notices retained |
 

@@ -669,3 +669,24 @@ struct SponsorBlockUnavailableFixtureService: SponsorBlockServing {
         throw SponsorBlockServiceError.transportFailure
     }
 }
+
+#if DEBUG
+extension DeveloperFixtures {
+    static let uploadReceipts: [YouTubeUpload] = {
+        let channel = "UC0123456789012345678901"
+        return [UploadPrivacy.unlisted, .onlyMe, .everyone].compactMap { privacy in
+            let source = UploadSource(id: UUID(), byteCount: 3_000_000, sha256: String(repeating: "0", count: 64),
+                                      mediaType: "video/mp4", fileExtension: "mp4")
+            var options = UploadOptions()
+            options.privacy = privacy
+            options.showPublicLink = false
+            let title = privacy == .unlisted ? "Big Buck Bunny · sample" : "\(privacy.label) sample"
+            let draft = UploadDraft(source: source, title: title, options: options)
+            guard var job = try? YouTubeUpload(draft: draft, channelID: channel) else { return nil }
+            try? job.apply(.init(id: "YE7VzlLtp-4", snippet: .init(channelId: channel),
+                                 status: .init(privacyStatus: privacy, uploadStatus: "processed")))
+            return job
+        }
+    }()
+}
+#endif

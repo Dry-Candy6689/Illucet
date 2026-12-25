@@ -114,7 +114,22 @@ struct DownloadView: View {
             }
             .navigationTitle(AppIdentity.displayName)
             .navigationBarTitleDisplayMode(.inline)
+            .navigationDestination(isPresented: Binding(
+                get: { model.selectedTab == .queue },
+                set: { if !$0 && model.selectedTab == .queue { model.selectTab(.download) } }
+            )) { QueueView() }
             .toolbar {
+                ToolbarItem(placement: .topBarTrailing) {
+                    Button { model.selectTab(.queue) } label: {
+                        HStack(spacing: 5) {
+                            Image(systemName: "list.bullet")
+                            if !dynamicTypeSize.isAccessibilitySize { Text("Queue").font(.subheadline.weight(.medium)) }
+                        }
+                    }
+                    .accessibilityLabel("Queue")
+                    .accessibilityIdentifier("navigation.queue")
+                    .accessibilityValue(model.queueTabBadge?.accessibilityLabel ?? "")
+                }
                 ToolbarItem(placement: .principal) {
                     brandedText("Illucet").font(.system(.title2, design: .serif, weight: .semibold)).tracking(0.4)
                 }

@@ -28,6 +28,11 @@ enum ShortcutSubmissionResult: Sendable {
     case foreground(ShortcutHandoff)
 }
 
+private enum AutomaticDownloadPreparation {
+    case ready(PreparedShortcutDownload)
+    case review(String, PreparedShortcutDownload)
+}
+
 @MainActor
 final class ShortcutDownloadOperation {
     private(set) var result: Result<ShortcutSubmissionResult, Error>?
@@ -151,6 +156,54 @@ extension IllucetAppModel {
         } else {
             preset = QuickStartPreset(name: "Download defaults", systemImage: "arrow.down", configuration: settings.configuration())
         }
+        switch try await prepareAutomaticDownload(url: request.url, preset: preset) {
+        case let .review(message, prepared):
+            return handoff(message, prepared)
+        case .ready(let prepared):
+            await coordinator.configure(settings: settings, folderBookmark: snapshot.filesFolderBookmark)
+            try Task.checkCancellation()
+            let job = try await enqueueShortcut(metadata: prepared.metadata, configuration: prepared.configuration,
+                version: prepared.version, request: request)
+            return .admitted(try await waitForShortcutAdmission(job))
+        }
+    }
+
+    var watchDownloadPreset: QuickStartPreset {
+        let main = settings.configuration()
+        return QuickStartPreset(name: "Flow downloads", systemImage: "arrow.down",
+                                configuration: watchLibrary.downloadConfiguration(using: main))
+    }
+
+    /// Watch never consumes the draft, clipboard or Shortcuts inbox. Analysis
+    /// follows the download account policy, independent of the Watch grant.
+    func downloadFromWatch(_ video: WatchVideo) async throws {
+        try await waitForShortcutStartup()
+        guard !fixtureMode, video.valid, let url = video.url else { throw ExtractionError.unsupportedSite }
+        let choice = watchDownloadPreset
+        var extras = watchLibrary.offline
+        extras.includeDislikes = watchLibrary.dislikeEstimates
+        switch try await prepareAutomaticDownload(url: url, preset: choice) {
+        case .review(let message, _): throw IllucetError.internalFailure(message)
+        case .ready(let prepared):
+            guard prepared.metadata.videoID == video.id, prepared.metadata.canonicalURL == url else {
+                throw IllucetError.internalFailure("The resolved video did not match your selection.")
+            }
+            let override = try await approveTransferAdmission()
+            try Task.checkCancellation()
+            guard choice.configuration == watchDownloadPreset.configuration else {
+                throw IllucetError.internalFailure("Download defaults changed. Choose Download again.")
+            }
+            await coordinator.configure(settings: settings, folderBookmark: snapshot.filesFolderBookmark)
+            let job = try await coordinator.enqueue(metadata: prepared.metadata, configuration: prepared.configuration,
+                                               extractorVersion: prepared.version, transferLimitOverride: override)
+            if [.appDocuments, .filesFolder, .filesAndPhotos].contains(job.configuration.destination) {
+                try? await watchOffline.reserve(job.id, videoID: video.id, options: extras)
+                if let record = history.first(where: { $0.jobID == job.id }) { captureWatchExtras(record) }
+            }
+        }
+    }
+
+    private func prepareAutomaticDownload(url: URL, preset: QuickStartPreset) async throws -> AutomaticDownloadPreparation {
         let accountID = preset.configuration.accountID ?? preferredAccountID(for: .youtube)
         let enginePreferences = settings.extractionPreferences(for: .youtube)
         let metadata: MediaMetadata
@@ -160,13 +213,13 @@ extension IllucetAppModel {
             version = nil
         } else {
             let extractor = try await runtime.extractor(accountID: accountID, preferences: enginePreferences)
-            metadata = try await extractor.analyze(url: request.url)
+            metadata = try await extractor.analyze(url: url)
             version = try? await extractor.versions().ytDLP
         }
         try Task.checkCancellation()
         var config: DownloadConfiguration
         do { config = try preset.resolvedConfiguration(metadata: metadata) }
-        catch { return handoff(error.localizedDescription, PreparedShortcutDownload(metadata: metadata, configuration: settings.configuration(), version: version)) }
+        catch { return .review(error.localizedDescription, PreparedShortcutDownload(metadata: metadata, configuration: settings.configuration(), version: version)) }
         config.accountID = accountID
         config.enginePreferences = enginePreferences
         // The same discovery and launch policy used by the picker. Automatic
@@ -184,7 +237,7 @@ extension IllucetAppModel {
         let prepared = PreparedShortcutDownload(metadata: metadata, configuration: config, version: version)
         if [.photos, .filesAndPhotos].contains(config.destination),
            PHPhotoLibrary.authorizationStatus(for: .addOnly) != .authorized {
-            return handoff("Allow Photos access in Illucet before starting this download.", prepared)
+            return .review("Allow Photos access in Illucet before starting this download.", prepared)
         }
         var hasFolder = false
         if [.filesFolder, .filesAndPhotos].contains(config.destination), let bookmark = snapshot.filesFolderBookmark {
@@ -193,12 +246,9 @@ extension IllucetAppModel {
         do {
             try QuickStartLaunchPolicy.validate(configuration: config, metadata: metadata, hasFilesFolder: hasFolder,
                 availableBytes: storageManager.availableCapacity(), reserveBytes: settings.minimumFreeSpaceReserveBytes)
-        } catch { return handoff(error.localizedDescription, prepared) }
+        } catch { return .review(error.localizedDescription, prepared) }
         try Task.checkCancellation()
-        await coordinator.configure(settings: settings, folderBookmark: snapshot.filesFolderBookmark)
-        try Task.checkCancellation()
-        let job = try await enqueueShortcut(metadata: metadata, configuration: config, version: version, request: request)
-        return .admitted(try await waitForShortcutAdmission(job))
+        return .ready(prepared)
     }
 
     func submitShortcutBatch(_ urls: [URL], id: UUID, preferences: ShortcutPreferences) async throws -> DownloadBatch {

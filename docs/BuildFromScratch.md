@@ -4,17 +4,16 @@ Requires an Apple Silicon Mac, Xcode 27, XcodeGen, Python 3 and GitHub CLI. For 
 
 ```sh
 brew install xcodegen gh cmake ninja pkgconf autoconf automake libtool gnupg
-export DEVELOPER_DIR=/Applications/Xcode.app/Contents/Developer
 ```
 
 ## Restore verified runtimes
 
 ```sh
-Scripts/restore-runtime-dependencies.sh
+DEVELOPER_DIR=/Applications/Xcode.app/Contents/Developer Scripts/restore-runtime-dependencies.sh
 xcodegen generate
 ```
 
-The runtime archive is downloaded from this repository's pinned runtime release. Its SHA-256 and member paths are checked before installation. No private repository or Apple account is needed. `Config/RuntimeRelease.json` pins the archive; `Config/Dependencies.sh` pins its components.
+`Config/RuntimeRelease.json` selects the build method. In `source` mode the script builds from the component pins without relying on an older release. If you already have the matching archive, set `ILLUCET_RUNTIME_ARCHIVE` to its absolute path on that command. The SHA-256 and member paths are checked before installation. Release configurations with a tag download the matching pinned asset.
 
 Open `IllucetApp.xcodeproj` and select the Illucet scheme. See [Signing](Signing.md) for a device build.
 
@@ -24,10 +23,11 @@ Instead of restoring prebuilt runtimes:
 
 ```sh
 Scripts/fetch-stage0-dependencies.sh
-Scripts/build-python-ios.sh
-Scripts/build-quickjs-ios.sh
-Scripts/build-ffmpeg-ios.sh
-python3 Scripts/build-aria2-ios.py
+DEVELOPER_DIR=/Applications/Xcode.app/Contents/Developer Scripts/build-python-ios.sh
+DEVELOPER_DIR=/Applications/Xcode.app/Contents/Developer Scripts/build-quickjs-ios.sh
+DEVELOPER_DIR=/Applications/Xcode.app/Contents/Developer Scripts/build-ffmpeg-ios.sh
+DEVELOPER_DIR=/Applications/Xcode.app/Contents/Developer python3 Scripts/build-aria2-ios.py
+python3 Scripts/image-dependencies.py --restore
 xcodegen generate
 ```
 
@@ -43,7 +43,7 @@ DEVELOPER_DIR=/Applications/Xcode.app/Contents/Developer ILLUCET_SIMULATOR_ID=<u
 Scripts/build-unsigned-handoff.sh /private/tmp/IllucetRelease
 ```
 
-Discover simulator IDs with `xcrun simctl list devices available`. The handoff contains `Illucet.ipa`, checksums, complete notices, signing help and local build logs. Public release assets include the IPA, notices, source inputs, checksums and the SideStore and AltStore Classic source.
+Discover simulator IDs with `xcrun simctl list devices available`. The handoff contains an unsigned device IPA, a simulator app, checksums, notices, signing help and local logs. Xcode ad-hoc signs the simulator app so Keychain works on launch. The script checks its simulated entitlements and scans both packages. Public release assets include the IPA, notices, source inputs, checksums and the SideStore and AltStore Classic source.
 
 See [Development](Development.md) for UI, live-download and Release guard invocations, and [Licenses](Licenses.md) for rebuilding linked components. Native media bytes can vary by toolchain; verify actual properties and record new checksums.
 

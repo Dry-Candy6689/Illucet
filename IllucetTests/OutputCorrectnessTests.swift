@@ -4,6 +4,80 @@ import Testing
 
 struct OutputCorrectnessTests {
     @Test
+    func automaticMP4AvoidsUnsupportedAV1WithoutReducingQuality() throws {
+        var avc = try #require(DeveloperFixtures.media.formats.first { $0.formatID == "137" })
+        avc.extractorPreferenceRank = 1
+        let aac = try #require(DeveloperFixtures.media.formats.first { $0.formatID == "140" })
+        func av1(fps: Double) -> MediaFormat {
+            MediaFormat(extractorPreferenceRank: 2, formatID: "399", formatNote: "1080p",
+                        extension: "mp4", container: "mp4_dash", videoCodec: "av01.0.08M.08",
+                        audioCodec: nil, width: 1920, height: 1080, resolution: "1920x1080",
+                        framesPerSecond: fps, dynamicRange: "SDR", isHDR: false,
+                        audioBitrateKbps: nil, videoBitrateKbps: 2400, totalBitrateKbps: 2400,
+                        exactFileSizeBytes: nil, approximateFileSizeBytes: nil, hasVideo: true,
+                        hasAudio: false, protocolName: "https", sourceType: "direct_http", language: nil)
+        }
+        var value = baseConfiguration(mode: .videoAndAudio)
+        value.maximumResolution = 1080
+        let choices = DeveloperFixtures.metadata(formats: [avc, av1(fps: 30), aac])
+        FormatSelection.applyAutomaticSelection(to: &value, metadata: choices, supportsAV1: true)
+        #expect(value.selectedVideoFormatID == "399")
+        FormatSelection.applyAutomaticSelection(to: &value, metadata: choices, supportsAV1: false)
+        #expect(value.selectedVideoFormatID == "137")
+        #expect(value.selectedAudioFormatID == "140")
+        #expect(try OutputCapabilityMatrix.makePlan(configuration: value, metadata: choices).requiresApplePlayback)
+        let faster = DeveloperFixtures.metadata(formats: [avc, av1(fps: 60), aac])
+        FormatSelection.applyAutomaticSelection(to: &value, metadata: faster, supportsAV1: false)
+        #expect(value.selectedVideoFormatID == "399")
+        value.container = .mkv
+        FormatSelection.applyAutomaticSelection(to: &value, metadata: choices, supportsAV1: false)
+        #expect(value.selectedVideoFormatID == "399")
+    }
+
+    @Test
+    func convertedAutomaticVideoKeepsQualityAndWebMRequiresCompatibleVideo() throws {
+        func video(_ codec: String, fps: Double = 30, hdr: Bool = false, width: Int = 854) -> MediaFormat {
+            let vp9 = codec == "vp9"
+            return MediaFormat(extractorPreferenceRank: vp9 ? 1 : 2,
+                formatID: vp9 ? "244" : "397", formatNote: "480p",
+                extension: vp9 ? "webm" : "mp4", container: vp9 ? "webm_dash" : "mp4_dash",
+                videoCodec: codec, audioCodec: nil, width: width, height: 480, resolution: "\(width)x480",
+                framesPerSecond: fps, dynamicRange: hdr ? "HDR" : "SDR", isHDR: hdr,
+                audioBitrateKbps: nil, videoBitrateKbps: 1000, totalBitrateKbps: 1000,
+                exactFileSizeBytes: nil, approximateFileSizeBytes: nil, hasVideo: true, hasAudio: false,
+                protocolName: "https", sourceType: "direct_http", language: nil)
+        }
+        let audio = try #require(DeveloperFixtures.media.formats.first { $0.formatID == "251" })
+        let av1 = video("av01.0.04M.08")
+        let choices = DeveloperFixtures.metadata(formats: [video("vp9"), av1, audio])
+        var value = baseConfiguration(mode: .videoAndAudio)
+        value.audioCodec = .opus
+        value.maximumResolution = 480
+        FormatSelection.applyAutomaticSelection(to: &value, metadata: choices, supportsAV1: true)
+        #expect(value.selectedVideoFormatID == "244")
+        #expect(value.selectedAudioFormatID == "251")
+        for alternate in [video("vp9", fps: 24), video("vp9", hdr: true), video("vp9", width: 640)] {
+            let reduced = DeveloperFixtures.metadata(formats: [alternate, av1, audio])
+            FormatSelection.applyAutomaticSelection(to: &value, metadata: reduced, supportsAV1: true)
+            #expect(value.selectedVideoFormatID == "397")
+        }
+        value.container = .webm
+        value = OutputCapabilityMatrix.normalized(value)
+        #expect(value.container == .webm)
+        FormatSelection.applyAutomaticSelection(to: &value, metadata: choices)
+        #expect(value.selectedVideoFormatID == "244")
+        let plan = try OutputCapabilityMatrix.makePlan(configuration: value, metadata: choices)
+        #expect(plan.container == .webM)
+        #expect(plan.videoEncodingCodec == nil)
+        let incompatible = DeveloperFixtures.metadata(formats: [av1, audio])
+        FormatSelection.applyAutomaticSelection(to: &value, metadata: incompatible)
+        #expect(value.selectedVideoFormatID == nil)
+        #expect(throws: OutputCompatibilityError.invalidFormatSelection) {
+            try OutputCapabilityMatrix.makePlan(configuration: value, metadata: incompatible)
+        }
+    }
+
+    @Test
     func analyzedSourceAvailabilityAcceptsCombinedAndSeparateStreams() {
         let combined = SourceModeAvailability(
             analyzedMetadata: DeveloperFixtures.metadata(

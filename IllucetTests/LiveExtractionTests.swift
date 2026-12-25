@@ -1053,7 +1053,7 @@ struct LiveExtractionTests {
             },
             "provider_evidence": {
               "yt_dlp_version": "\(DependencyVersions.ytDLP)",
-              "ejs_version": "0.8.0",
+              "ejs_version": "\(DependencyVersions.ejs)",
               "quickjs_version": "\(DependencyVersions.quickJS)",
               "provider_key": "IllucetQuickJS",
               "provider_registered": true,

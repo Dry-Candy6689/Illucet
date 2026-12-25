@@ -36,24 +36,59 @@ extension IllucetAppModel {
 
 struct AccountSelectionView: View {
     @EnvironmentObject private var model: IllucetAppModel
+    @Environment(\.illucetPalette) private var theme
+    @Environment(\.dynamicTypeSize) private var typeSize
+
     var body: some View {
         let site = LinkIntakePolicy.supportedURL(model.URLText).flatMap(MediaSite.recognize) ?? .youtube
+        let policy = model.settings.extractionPreferences(for: site).accountAccess ?? .automatic
+        let profiles = model.accountProfiles.filter { $0.site == site }
         let selection = Binding(get: { model.preferredAccountID(for: site) }, set: { model.selectPreferredAccount($0, for: site) })
-        VStack(alignment: .leading, spacing: 6) {
-            Picker("Preferred \(site.name) account", selection: selection) {
-                Text("None").tag(nil as UUID?)
-                ForEach(model.accountProfiles.filter { $0.site == site }) { profile in
-                    Text(profile.name + (profile.expired ? " — sign in again" : ""))
-                        .tag(Optional(profile.id))
+        let choose = policy != .guestOnly && (!profiles.isEmpty || selection.wrappedValue != nil)
+        let layout = typeSize.isAccessibilitySize && choose
+            ? AnyLayout(VStackLayout(alignment: .leading, spacing: 4)) : AnyLayout(HStackLayout(spacing: 8))
+        layout {
+            NavigationLink { AccountSettingsView() } label: {
+                HStack(spacing: 12) {
+                    Image(systemName: "person.crop.circle")
+                        .font(.title2).foregroundStyle(theme.foregroundAccent).accessibilityHidden(true)
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text("Download account").font(.subheadline.weight(.semibold))
+                        Text("\(site.name) · \(status(policy, selected: selection.wrappedValue != nil))")
+                            .font(.caption).foregroundStyle(.secondary)
+                    }
+                    Spacer(minLength: 0)
+                    if !choose {
+                        Image(systemName: "chevron.right").font(.footnote.bold()).foregroundStyle(.secondary)
+                    }
                 }
-                if let id = selection.wrappedValue, !model.accountProfiles.contains(where: { $0.id == id }) {
-                    Text("Removed account — choose another").tag(Optional(id))
-                }
-            }.disabled(model.isAnalyzing).accessibilityIdentifier("accounts.selection")
-            NavigationLink("Manage accounts") { AccountSettingsView() }
-                .font(.caption)
-            Text("Automatic uses a guest session first.")
-                .font(.caption).foregroundStyle(.secondary)
+                .frame(minHeight: 44)
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .accessibilityHint("Manage download accounts")
+            .accessibilityIdentifier("accounts.manage")
+            if choose {
+                Picker("Preferred \(site.name) account", selection: selection) {
+                    Text(policy == .selectedAccount ? "Choose…" : "Guest").tag(nil as UUID?)
+                    ForEach(profiles) { profile in
+                        Text(profile.name + (profile.expired ? " — sign in again" : ""))
+                            .tag(Optional(profile.id))
+                    }
+                    if let id = selection.wrappedValue, !profiles.contains(where: { $0.id == id }) {
+                        Text("Removed account — choose another").tag(Optional(id))
+                    }
+                }.pickerStyle(.menu).labelsHidden().lineLimit(1)
+                    .disabled(model.isAnalyzing).accessibilityIdentifier("accounts.selection")
+            }
+        }.illucetCard()
+    }
+
+    private func status(_ policy: AccountAccessPolicy, selected: Bool) -> String {
+        switch policy {
+        case .automatic: selected ? "Guest first" : "Guest session"
+        case .guestOnly: "Guest only"
+        case .selectedAccount: selected ? "Preferred account" : "Choose an account"
         }
     }
 }
@@ -89,7 +124,7 @@ struct AccountSettingsView: View {
                             SiteAccountSettingsView(site: site)
                         } label: {
                             HStack(spacing: 12) {
-                                Image("SiteLogo-\(site.rawValue)").renderingMode(.template).resizable().scaledToFit()
+                                site.sourceIcon.renderingMode(.template).resizable().scaledToFit()
                                     .frame(width: 26, height: 26).foregroundStyle(.primary).accessibilityHidden(true)
                                 Text(site.name)
                                 Spacer(minLength: 4)
@@ -105,7 +140,7 @@ struct AccountSettingsView: View {
                     }
                 }
             } footer: {
-                Text("Public downloads start as a guest. An account is tried only when access requires it. Sessions stay in this device’s Keychain; each website has its own preferred account.")
+                Text("These accounts are for downloads only. Flow and Upload each have a separate sign-in. Public downloads start as a guest. Each site’s preferred account stays in this device’s Keychain.")
             }
         }
         .navigationTitle("Accounts")

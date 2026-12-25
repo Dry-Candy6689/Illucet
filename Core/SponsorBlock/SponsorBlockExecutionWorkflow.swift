@@ -703,51 +703,6 @@ final class SponsorBlockExecutionWorkflow: @unchecked Sendable {
         }
     }
 
-    private struct AccurateAACAudioFacts {
-        let encodingSettings: AudioEncodingSettings
-        let sampleRate: Int
-        let channelCount: Int
-    }
-
-    private func accurateAACAudioFacts(
-        plan: OutputPlan,
-        inputProbe: MediaProbeResult
-    ) throws -> AccurateAACAudioFacts {
-        let audioStreams = inputProbe.streams.filter { $0.kind == .audio }
-        guard plan.expectedAudioCodec == .aac,
-              audioStreams.count == 1,
-              let audioStream = audioStreams.first,
-              MediaCodec.aac.matches(probeCodec: audioStream.codecName),
-              let sampleRate = audioStream.audio?.sampleRate,
-              sampleRate > 0,
-              let channelCount = audioStream.audio?.channelCount,
-              channelCount > 0,
-              plan.audioEncodingSettings?.codec == nil
-                || plan.audioEncodingSettings?.codec == .aac
-        else {
-            throw MediaProcessorError.invalidRequest(
-                "Accurate video removal requires known AAC audio facts."
-            )
-        }
-        let sourceBitRate = audioStream.bitRate.flatMap {
-            $0 > 0 ? $0 : nil
-        }
-        return AccurateAACAudioFacts(
-            encodingSettings: AudioEncodingSettings(
-                codec: .aac,
-                bitRate: sourceBitRate,
-                quality: plan.audioEncodingSettings?.quality,
-                sampleRate: sampleRate,
-                channelLayout: plan.audioEncodingSettings?.channelLayout
-                    ?? .preserve,
-                loudnessNormalization: plan.audioEncodingSettings?
-                    .loudnessNormalization
-            ),
-            sampleRate: sampleRate,
-            channelCount: channelCount
-        )
-    }
-
     private func makeRequest(
         mediaURL: URL,
         destinationURL: URL,
@@ -786,7 +741,7 @@ final class SponsorBlockExecutionWorkflow: @unchecked Sendable {
             videoPolicy = hasVideo ? .copy : .remove
         }
         let accurateAACAudioFacts = hasAudio && mode == .accurate
-            ? try accurateAACAudioFacts(plan: plan, inputProbe: inputProbe)
+            ? try AccurateAACAudioFacts(plan: plan, inputProbe: inputProbe)
             : nil
         let audioPolicy: AudioOutputPolicy
         if let accurateAACAudioFacts {

@@ -301,6 +301,22 @@ struct SharingAndCreatorTests {
         model.sponsorBlockPreviewTask?.cancel()
     }
 
+    @Test func personalTeamInboxIsPrivateAndSeparateFromTheConfiguredGroup() throws {
+        let app = try SharedLinkInbox.live(group: "")
+        let directory = URL.applicationSupportDirectory.appendingPathComponent("LinkInbox", isDirectory: true)
+        #expect(app.directory == directory)
+        if let group = Bundle.main.object(forInfoDictionaryKey: "IllucetSharedGroup") as? String, !group.isEmpty {
+            let shared = try SharedLinkInbox.live()
+            #expect(shared.directory != directory)
+            #expect(shared.directory.deletingLastPathComponent().standardizedFileURL ==
+                    FileManager.default.containerURL(forSecurityApplicationGroupIdentifier: group)?.standardizedFileURL)
+        }
+        let id = try app.save(DeveloperFixtures.RickURL, shortcut: true).id
+        defer { try? app.remove(id) }
+        let reopened = try SharedLinkInbox.live(group: "")
+        #expect(try reopened.pending().contains { $0.id == id && $0.isShortcutRequest == true })
+    }
+
     @Test @MainActor func foregroundShortcutActionWritesValidatedDurableLink() async throws {
         let inbox = try SharedLinkInbox.live()
         let before = Set(try inbox.pending().map(\.id))

@@ -228,7 +228,7 @@ struct EmbeddedRuntimeTests {
               "data": {
                 "answer": 42,
                 "core_sha256": "core",
-                "ejs_version": "0.8.0",
+                "ejs_version": "\(DependencyVersions.ejs)",
                 "elapsed": 0.01,
                 "empty_response_count": 0,
                 "empty_result_type": "result",
@@ -247,11 +247,11 @@ struct EmbeddedRuntimeTests {
                 "provider_available": true,
                 "provider_key": "IllucetQuickJS",
                 "provider_registered": true,
-              "quickjs_version": "0.15.0",
-              "sensitive_director_log_found": false,
-              "thrown_text_redacted": true,
-              "unicode": "Illucet 🔐",
-                "ytdlp_version": "2026.09.27.232945"
+                "quickjs_version": "\(DependencyVersions.quickJS)",
+                "sensitive_director_log_found": false,
+                "thrown_text_redacted": true,
+                "unicode": "Illucet 🔐",
+                "ytdlp_version": "\(DependencyVersions.ytDLP)"
               }
             }
             """.utf8
@@ -266,7 +266,7 @@ struct EmbeddedRuntimeTests {
         #expect(envelope.data.providerAvailable)
         #expect(envelope.data.providerKey == "IllucetQuickJS")
         #expect(envelope.data.emptyResultType == "result")
-        #expect(envelope.data.quickjsVersion == "0.15.0")
+        #expect(envelope.data.quickjsVersion == DependencyVersions.quickJS)
         #expect(envelope.data.thrownTextRedacted)
         #expect(envelope.data.failClosedDirector)
         #expect(!envelope.data.sensitiveDirectorLogFound)

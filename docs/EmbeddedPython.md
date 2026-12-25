@@ -2,11 +2,9 @@
 
 ## Pinned runtime
 
-- CPython: 3.14.6
+- CPython: 3.15.3
 - Source archive SHA-256:
-  `143b1dddefaec3bd2e21e3b839b34a2b7fb9842272883c576420d605e9f30c63`
-- Generated upstream support archive SHA-256:
-  `9d4bacc4b2097668d2d019206453a6775f0aa37f04ad115184a2d7705f7c0ca8`
+  `56662f9aa410e0477977b21dcda5f81884e5e0083c915e7259d2f4ccde4fb1a8`
 - Minimum runtime encoded by upstream: iOS 13
 - Illucet minimum deployment target: iOS 26
 
@@ -23,8 +21,8 @@ The XCFramework contains:
 - `ios-arm64_x86_64-simulator`: arm64 and x86_64 simulator.
 
 `Vendor/PythonSourceDeps.sha256` records the exact downloaded BeeWare
-`cpython-apple-source-deps` artifacts. Versions are OpenSSL 3.5.7-1, bzip2
-1.0.8-2, libffi 3.4.7-2, mpdecimal 4.0.0-2, XZ 5.6.4-2, and zstd 1.5.7-1.
+`cpython-apple-source-deps` artifacts. Versions are OpenSSL 3.5.10-1, bzip2
+1.0.8-2, libffi 3.4.7-2, mpdecimal 4.0.0-2, XZ 5.6.4-2, and zstd 1.6.0-1.
 The complete source URLs are preserved in the native build log.
 
 ## Patch

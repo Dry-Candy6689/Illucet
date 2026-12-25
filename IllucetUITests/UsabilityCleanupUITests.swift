@@ -120,12 +120,12 @@ final class UsabilityCleanupUITests: XCTestCase {
     func testTabBarShortHoldAndImmediateDragRemainResponsive() {
         let app = launch(["--ui-light-appearance"])
         let settings = app.buttons["navigation.settings"]
-        let queue = app.buttons["navigation.queue"]
+        let upload = app.buttons["navigation.upload"]
         // Start moving while the acquisition animation is still in flight.
         settings.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5))
-            .press(forDuration: 0.06, thenDragTo: queue.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)),
+            .press(forDuration: 0.06, thenDragTo: upload.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)),
                    withVelocity: .fast, thenHoldForDuration: 0.15)
-        XCTAssertTrue(queue.isSelected)
+        XCTAssertTrue(upload.isSelected)
         settings.tap()
         XCTAssertTrue(settings.isSelected)
         capture("Short acquisition followed by immediate drag and tap", app)
@@ -627,16 +627,46 @@ final class UsabilityCleanupUITests: XCTestCase {
 
     func testHighlightTraversesAndReversesAcrossAllTabs() {
         let app = launch(["--ui-dark-appearance"])
-        for tab in ["Settings", "Download", "Queue", "History", "Settings", "Queue", "Download"] {
+        let download = app.buttons["navigation.download"]
+        let upload = app.buttons["navigation.upload"]
+        let history = app.buttons["navigation.history"]
+        XCTAssertTrue(download.waitForExistence(timeout: 4))
+        let initial = download.frame
+        XCTAssertEqual(initial.midX, app.frame.midX, accuracy: 1)
+        XCTAssertGreaterThan(initial.width, upload.frame.width)
+        XCTAssertEqual(history.frame.width, upload.frame.width, accuracy: 1)
+        for tab in ["Settings", "Watch", "Upload", "Download", "History", "Settings", "Upload", "Download"] {
             selectWorkspaceTab(tab, in: app)
-            let identifier = "navigation." + tab.lowercased()
-            XCTAssertTrue(app.buttons[identifier].isSelected)
+            if tab == "Watch" {
+                XCTAssertTrue(app.buttons["watch.navigation.home"].isSelected)
+                app.buttons["watch.navigation.exit"].tap()
+                XCTAssertTrue(download.isSelected)
+            } else {
+                XCTAssertTrue(app.buttons["navigation." + tab.lowercased()].isSelected)
+            }
+            XCTAssertEqual(download.frame.midX, initial.midX, accuracy: 1)
+            XCTAssertEqual(download.frame.width, initial.width, accuracy: 1)
         }
         capture("Fixed-duration highlight after full-width and adjacent switches", app)
     }
 
     func testTabBarScrubsAcrossTabsAndStillAcceptsTaps() {
         checkTabBarScrubbing(["--ui-light-appearance"])
+    }
+
+    func testDownloadTabAcceptsAScrubAcrossItsWiderEdgesInDarkMode() {
+        let app = launch(["--ui-dark-appearance", "--ui-empty-state"])
+        let download = app.buttons["navigation.download"]
+        for (name, edge) in [("upload", 0.1), ("history", 0.9)] {
+            let side = app.buttons["navigation." + name]
+            side.tap()
+            XCTAssertTrue(side.isSelected)
+            side.coordinate(withNormalizedOffset: .init(dx: 0.5, dy: 0.5)).press(
+                forDuration: 0.15,
+                thenDragTo: download.coordinate(withNormalizedOffset: .init(dx: edge, dy: 0.5)),
+                withVelocity: .slow, thenHoldForDuration: 0.2)
+            XCTAssertTrue(download.isSelected)
+        }
     }
 
     func testTabBarScrubbingWithReduceMotionAndLargeText() {
@@ -646,16 +676,18 @@ final class UsabilityCleanupUITests: XCTestCase {
 
     private func checkTabBarScrubbing(_ arguments: [String]) {
         let app = launch(arguments)
-        for (source, target) in [("Download", "Settings"), ("Settings", "Queue"),
-                                 ("Queue", "History"), ("History", "Download")] {
+        for (source, target) in [("Download", "Settings"), ("Settings", "Watch"),
+                                 ("Download", "Upload"), ("Upload", "History"), ("History", "Download")] {
             let start = app.buttons["navigation." + source.lowercased()]
             let end = app.buttons["navigation." + target.lowercased()]
             XCTAssertTrue(start.isSelected)
             start.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5))
                 .press(forDuration: 0.1, thenDragTo: end.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)),
                        withVelocity: .slow, thenHoldForDuration: 0.2)
-            let selected = XCTNSPredicateExpectation(predicate: NSPredicate(format: "selected == YES"), object: end)
+            let destination = target == "Watch" ? app.buttons["watch.navigation.home"] : end
+            let selected = XCTNSPredicateExpectation(predicate: NSPredicate(format: "selected == YES"), object: destination)
             XCTAssertEqual(XCTWaiter.wait(for: [selected], timeout: 3), .completed)
+            if target == "Watch" { app.buttons["watch.navigation.exit"].tap() }
         }
         selectWorkspaceTab("Settings", in: app)
         tap(app.buttons.matching(NSPredicate(format: "label BEGINSWITH %@", "Storage")).firstMatch, in: app)
@@ -680,15 +712,17 @@ final class UsabilityCleanupUITests: XCTestCase {
             .press(forDuration: 0.1, thenDragTo: outside, withVelocity: .slow, thenHoldForDuration: 0.2)
         XCTAssertTrue(download.isSelected)
         selectWorkspaceTab("Queue", in: app)
-        XCTAssertTrue(app.buttons["navigation.queue"].isSelected)
+        XCTAssertTrue(app.buttons["navigation.download"].isSelected)
+        XCTAssertTrue(app.navigationBars["Queue"].waitForExistence(timeout: 3))
         capture("Dragging away cancels without blocking subsequent taps", app)
     }
 
     func testDarkLargeTextTabsRemainAccessible() {
         let app = launch(["--ui-dark-appearance", "-UIPreferredContentSizeCategoryName",
             "UICTContentSizeCategoryAccessibilityLarge"])
-        for tab in ["Queue", "History", "Settings", "Download"] {
+        for tab in ["Watch", "Upload", "Queue", "History", "Settings", "Download"] {
             selectWorkspaceTab(tab, in: app)
+            if tab == "Watch" { app.buttons["watch.navigation.exit"].tap() }
         }
         capture("Dark large-text Home", app)
         selectWorkspaceTab("Settings", in: app)

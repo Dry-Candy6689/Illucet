@@ -30,6 +30,10 @@ extension EmbeddedRuntimeTests {
         }
     }
     @Test @MainActor func redditBrowserGatesAndPostBindingStayExplicit() async throws {
+        #expect(RedditPageLoader.permitsNavigation(to: URL(string: "https://www.reddit.com/r/test/comments/abc123/example/")!))
+        #expect(!RedditPageLoader.permitsNavigation(to: URL(string: "https://www.reddit.com.other.invalid")!))
+        #expect(!RedditPageLoader.permitsNavigation(to: URL(string: "http://www.reddit.com")!))
+        #expect(!RedditPageLoader.permitsNavigation(to: URL(string: "https://name@www.reddit.com")!))
         let configuration = WKWebViewConfiguration()
         configuration.websiteDataStore = .nonPersistent()
         let browser = WKWebView(frame: .zero, configuration: configuration)

@@ -7,6 +7,7 @@ struct JobNotificationMessage: Sendable {
     let body: String
     let jobID: UUID?
     var requestID: UUID? = nil
+    var uploadID: UUID? = nil
 }
 
 actor UserNotificationService {
@@ -53,6 +54,25 @@ actor UserNotificationService {
                    body: "Open Illucet Settings to review the available update.")
     }
 
+    func notifyUpload(_ job: YouTubeUpload) async {
+        guard job.options.notify, await foregroundCompletionTime() == nil else { return }
+        let title: String
+        let body: String
+        if job.state.uploaded && job.issue == nil {
+            title = "Upload complete"
+            if job.state == .processing {
+                body = job.shareURL == nil ? "YouTube is processing your video."
+                    : "Your link is in Illucet. YouTube is still processing the video."
+            } else {
+                body = job.shareURL == nil ? "Your video is on YouTube." : "Open Illucet to copy or share the link."
+            }
+        } else {
+            title = "Upload needs attention"
+            body = "Open Illucet to check your YouTube upload."
+        }
+        await deliver(.init(id: "upload-\(job.id)", title: title, body: body, jobID: nil, uploadID: job.id))
+    }
+
     func send(id: String, title: String, body: String, jobID: UUID? = nil, requestID: UUID? = nil) async {
         await deliver(.init(id: id, title: title, body: body, jobID: jobID, requestID: requestID))
     }
@@ -64,6 +84,7 @@ actor UserNotificationService {
         content.sound = .default
         if let jobID = message.jobID { content.userInfo = ["job_id": jobID.uuidString] }
         if let requestID = message.requestID { content.userInfo["request_id"] = requestID.uuidString }
+        if let uploadID = message.uploadID { content.userInfo["upload_id"] = uploadID.uuidString }
         try? await UNUserNotificationCenter.current().add(UNNotificationRequest(identifier: message.id, content: content, trigger: nil))
     }
     func requestAuthorization() async -> Bool {

@@ -47,6 +47,10 @@ final class RefinementUITests: XCTestCase {
         XCTAssertTrue(app.buttons["selection.cancel"].waitForExistence(timeout: 3))
         XCTAssertEqual(record.frame.size, before.size)
         capture(app, "Inline History selection border and action bar")
+        let download = app.buttons["navigation.download"]
+        if download.exists {
+            XCTAssertLessThan(app.buttons["selection.cancel"].frame.maxY, download.frame.minY)
+        }
         selectWorkspaceTab("Settings", in: app)
         XCTAssertFalse(app.buttons["selection.cancel"].exists)
         selectWorkspaceTab("History", in: app)

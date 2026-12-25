@@ -10,9 +10,9 @@
     "sha256": "138607dee268bdecf374adf9144c00e839e38541f75f24a1fcf18b78fda48b2d"
   },
   {
-    "archive": "openssl-3.5.9.tar.gz",
-    "url": "https://github.com/openssl/openssl/releases/download/openssl-3.5.9/openssl-3.5.9.tar.gz",
-    "sha256": "603f5602e2eef00d77fbd429d34dcd5822bb301757a1bc9cdb24c670f1eb859a"
+    "archive": "openssl-3.5.10.tar.gz",
+    "url": "https://github.com/openssl/openssl/releases/download/openssl-3.5.10/openssl-3.5.10.tar.gz",
+    "sha256": "809c73022dfbda5dc7c6c6908cb838d59cbbace61c02f4e6b5cbf0b3c456ca03"
   },
   {
     "archive": "xz-5.6.4.tar.gz",
@@ -25,16 +25,17 @@
     "sha256": "942445c3245b22730fd41a67a7c5c231d11cb1b9936b9c0f76334fb7d0b4468c"
   },
   {
-    "archive": "zstd-1.5.7.tar.gz",
-    "url": "https://github.com/facebook/zstd/releases/download/v1.5.7/zstd-1.5.7.tar.gz",
-    "sha256": "eb33e51f49a15e023950cd7825ca74a4a2b43db8354825ac24fc1b7ee09e6fa3"
+    "archive": "zstd-1.6.0.tar.gz",
+    "url": "https://github.com/meta/zstd/releases/download/v1.6.0/zstd-1.6.0.tar.gz",
+    "sha256": "2ba599ae2a257976278e7e71e998433a387bfd18aa7b78678229fd5d84f5e9b8"
   },
   {
-    "archive": "cpython-apple-source-deps-6b13dd9634b92fbf3999354648421966777f9b67.tar.gz",
-    "url": "https://codeload.github.com/beeware/cpython-apple-source-deps/tar.gz/6b13dd9634b92fbf3999354648421966777f9b67",
-    "sha256": "e4a50fe37e8809339ef18cf1b8cb10048933f2a3bbeb2a1b030b279fbceb7e04",
+    "archive": "cpython-apple-source-deps-172c36426f1b3ac681fbd9376325a55f99ea6be7.tar.gz",
+    "url": "https://codeload.github.com/beeware/cpython-apple-source-deps/tar.gz/172c36426f1b3ac681fbd9376325a55f99ea6be7",
+    "sha256": "4b0d7155d4ea840e1734bfa7ee6ea778e733096e4cfda9442a4fc8d0638b9a1b",
     "build_tags": [
-      "OpenSSL-3.5.9-1"
+      "OpenSSL-3.5.10-1",
+      "zstd-1.6.0-1"
     ]
   },
   {
@@ -46,14 +47,6 @@
       "BZip2-1.0.8-2",
       "libFFI-3.4.7-2",
       "mpdecimal-4.0.0-2"
-    ]
-  },
-  {
-    "archive": "cpython-apple-source-deps-3c376b0239c182887569c3023dc9d0429324522c.tar.gz",
-    "url": "https://codeload.github.com/beeware/cpython-apple-source-deps/tar.gz/3c376b0239c182887569c3023dc9d0429324522c",
-    "sha256": "c8f0466d2ccff71ce6c01f3757a7b8371150e08041c1cf7fd2813af76d3b0169",
-    "build_tags": [
-      "zstd-1.5.7-1"
     ]
   }
 ]

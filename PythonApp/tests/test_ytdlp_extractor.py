@@ -6,6 +6,7 @@ import json
 import sys
 import types
 import unittest
+from unittest.mock import patch
 
 native = types.ModuleType("_illucet_native")
 native.is_cancelled = lambda: False
@@ -20,6 +21,8 @@ sys.modules.setdefault("_illucet_native", native)
 import illucet_ytdlp_extractor as extractor
 import illucet_ytdlp_provider as provider
 import illucet_bridge
+import illucet_watch_channel as channel_page
+import illucet_watch_search as search_page
 
 
 class _FakeYoutubeDL:
@@ -496,16 +499,16 @@ class YTDLPExtractorTests(unittest.TestCase):
         self.assertTrue(smoke["available"])
         self.assertEqual(smoke["provider_key"], "IllucetQuickJS")
         self.assertEqual(smoke["yt_dlp_version"], provider.EXPECTED_YTDLP_VERSION)
-        self.assertEqual(smoke["ejs_version"], "0.8.0")
+        self.assertEqual(smoke["ejs_version"], pinned_versions.YTDLP_EJS_VERSION)
         self.assertEqual(
             smoke["core_hash"],
-            "ee5b307d07f55e91e4723edf5ac205cc877a474187849d757dc1322e38427b1"
-            "57a9d706d510c1723d3670f98e5a3f8cbcde77874a80406bd7204bc9fea30f283",
+            "cd871f794977551e678f0a4ab4be2200210ebdc6a577778c66ffc93b890ed95a"
+            "ce74f4c861d308e8624fd53330bb658ef2a593b2c84a636bab2bfa945ceb9ac2",
         )
         self.assertEqual(
             smoke["library_hash"],
-            "8420c259ad16e99ce004e4651ac1bcabb53b4457bf5668a97a9359be9a998a7"
-            "89fee8ab124ee17f91a2ea8fd84e0f2b2fc8eabcaf0b16a186ba734cf422ad053",
+            "598d95a352b2dbdd2717ae55345ecb3518a1477dcec6793146871981c499bafe"
+            "2febc192374db02084c9be17b6f79be63d77ce5bf891ea05a621b7f4c8a7fbbb",
         )
         self.assertEqual(
             json.loads(str(smoke["output"])),
@@ -1382,6 +1385,365 @@ class YTDLPExtractorTests(unittest.TestCase):
         self.assertEqual(response["action"], "resolve_hls_playlist_plan")
         self.assertEqual(response["error"]["code"], "unsupported_site")
         self.assertNotIn("traceback", json.dumps(response).lower())
+
+    def test_search_filters_are_bounded_and_keep_the_query_separate(self):
+        from base64 import b64decode
+        filters = {"type": "shorts", "priority": "popularity", "date": "week", "duration": "short",
+                   "features": ["4k", "cc", "hdr"]}
+        self.assertEqual(b64decode(search_page._params(filters)).hex(), "0803120d08031009180428017001c80101")
+        self.assertEqual(search_page._params({}), "")
+        for invalid in ({"sp": "input"}, {"priority": 4}, {"type": "any"}, {"date": "yesterday"},
+                        {"features": ["4k", "4k"]}, {"features": ["key"]}):
+            with self.assertRaises(extractor.SafeExtractionFailure):
+                search_page.results({"query": "test", "filters": invalid}, ydl_factory=_FakePlaylistYoutubeDL)
+        rows = search_page.results({"query": "some tech & more", "filters": filters}, ydl_factory=_FakePlaylistYoutubeDL)
+        self.assertIn("search_query=some+tech+%26+more&sp=", _FakePlaylistYoutubeDL.last_url)
+        self.assertNotIn("must-not-leak", json.dumps(rows))
+        self.assertNotIn("cookiefile", _FakePlaylistYoutubeDL.last_options)
+        self.assertTrue(all(v["isShort"] for v in rows["videos"]))
+
+    def test_search_owners_and_playlists_require_exact_public_identities(self):
+        key = "UC" + "A" * 22
+        row = {"id": key, "channel_id": key, "ie_key": "YoutubeTab", "title": "Channel",
+               "thumbnails": [{"url": "//yt3.ggpht.com/picture_id=s88-c-k-c0x00ffffff-no-rj-mo"}]}
+        self.assertEqual(search_page._creator(row)["avatarID"], "picture_id")
+        self.assertIsNone(search_page._creator(dict(row, channel_id="UC" + "B" * 22)))
+
+        class Mismatch(_FakePlaylistYoutubeDL):
+            def extract_info(self, url, download=False):
+                return {"_type": "playlist", "id": "PLaaaaaaaa", "entries": []}
+        with self.assertRaises(extractor.SafeExtractionFailure):
+            search_page.playlist({"playlist": "PLbbbbbbbb"}, ydl_factory=Mismatch)
+        with self.assertRaises(extractor.SafeExtractionFailure):
+            search_page.playlist({"playlist": "https://example.org"}, ydl_factory=Mismatch)
+
+    def test_watch_search_returns_guest_metadata_without_transport_or_private_rows(self) -> None:
+        rows = extractor.watch_search(
+            {"action": "watch_search", "query": " short films ", "page": 1},
+            ydl_factory=_FakePlaylistYoutubeDL,
+        )
+        self.assertEqual(_FakePlaylistYoutubeDL.last_url, "ytsearch40:short films")
+        options = _FakePlaylistYoutubeDL.last_options
+        self.assertEqual((options["playliststart"], options["playlistend"]), (21, 40))
+        self.assertEqual(options["allowed_extractors"], ["youtube:search", "youtube"])
+        self.assertTrue(all(options[key] for key in ("skip_download", "simulate", "extract_flat")))
+        self.assertNotIn("cookiefile", options)
+        self.assertEqual([row["id"] for row in rows], ["AbCdEf123_-", "MnOpQr456_-"])
+        self.assertEqual(rows[0], {"id": "AbCdEf123_-", "title": "First", "creator": "Fixture creator",
+                                   "duration": 12.5, "isShort": True})
+        self.assertTrue(rows[1]["isShort"])
+        self.assertNotIn("must-not-leak", json.dumps(rows))
+        self.assertNotIn("signed.invalid", json.dumps(rows))
+
+    def test_watch_history_labels_use_only_recognized_media(self) -> None:
+        sample = dict(id="AbCdEf123_-", title="The session")
+        self.assertNotIn("genre", extractor._watch_video(sample))
+        self.assertNotIn("genre", extractor._watch_video(sample | {"categories": "Music video"}))
+        for data in ({"categories": ["Music"]}, {"track": "Do not store an arbitrary title"}):
+            self.assertEqual(extractor._watch_video(sample | data)["genre"], "music")
+        for data in ({"media_type": "podcast"}, {"title": "A LIVE PODCAST #3"}):
+            self.assertEqual(extractor._watch_video(sample | data)["genre"], "podcast")
+
+    def test_watch_avatars_are_public_ids_and_belong_to_the_same_owner(self) -> None:
+        channel = "UC0123456789012345678901"
+        picture = "ytc/AbC234_D1-a"
+        url = "https://yt3.ggpht.com/" + picture + "=s68-c-k-c0x00ffffff-no-rj"
+        self.assertEqual(extractor._watch_avatar(url), picture)
+        self.assertEqual(extractor._watch_avatar(url.replace("ggpht", "googleusercontent")), picture)
+        for bad in (url + "?sig=secret", url + "#private", url.replace("https", "http"),
+                    url.replace("ggpht.com", "ggpht.com.invalid"), url.replace("ytc", ".."), None, 1):
+            self.assertIsNone(extractor._watch_avatar(bad))
+        entry = dict(id="AbCdEf123_-", title="Sample", channel_id=channel)
+        self.assertEqual(extractor._watch_video(entry, {channel: picture})["avatarID"], picture)
+        self.assertNotIn("avatarID", extractor._watch_video(entry, {"other": picture}))
+        values = extractor._watch_comments([dict(id="a", text="Hi", author_thumbnail=url)], 5)
+        self.assertEqual(values[0]["avatarID"], picture)
+        self.assertNotIn("https", json.dumps(values))
+
+    def test_watch_search_rejects_transport_options_and_invalid_queries(self) -> None:
+        for change in ({"page": True}, {"page": -1}, {"page": 5}, {"query": "\n"},
+                       {"query": "https://host.invalid/path?sig=secret"}, {"query": "🎥" * 76},
+                       {"query": " "}, {"query": None}, {"cookies": "unexpected"}, {"download": True}):
+            with self.subTest(change=change), self.assertRaises(extractor.SafeExtractionFailure):
+                extractor.watch_search({"query": "film", **change}, ydl_factory=_FakePlaylistYoutubeDL)
+
+    def test_watch_shorts_uses_only_a_public_tag_and_discards_thumbnail_queries(self) -> None:
+        class Collection(_FakePlaylistYoutubeDL):
+            def extract_info(self, url, *, download):
+                info = super().extract_info(url, download=download)
+                info["entries"][0].update(
+                    view_count=2_432, timestamp=1_734_480_000, uploader_id="@nature",
+                    thumbnails=[{"url": "https://i.ytimg.com/vi/AbCdEf123_-/oar2.jpg?sqp=must-not-leak"}])
+                info["entries"][3]["url"] = "https://www.youtube.com/watch?v=MnOpQr456_-"
+                return info
+        rows = extractor.watch_search({"query": "nature", "shorts": True}, ydl_factory=Collection)
+        self.assertEqual(Collection.last_url, "https://www.youtube.com/hashtag/nature/shorts")
+        self.assertEqual(Collection.last_options["playlistend"], 12)
+        self.assertEqual([r["id"] for r in rows], ["AbCdEf123_-"])
+        self.assertEqual(rows[0]["portrait"], "oar2")
+        self.assertEqual(rows[0]["views"], 2432)
+        self.assertEqual(rows[0]["handle"], "@nature")
+        self.assertTrue(rows[0]["publishedAt"].endswith("Z"))
+        self.assertNotIn("must-not-leak", json.dumps(rows))
+        for term in ("../../evil", "a/b", "?s=test", "x" * 49, "a space"):
+            with self.assertRaises(extractor.SafeExtractionFailure):
+                extractor.watch_search({"query": term, "shorts": True}, ydl_factory=Collection)
+
+    def test_watch_channel_binds_rows_to_requested_owner_and_tab(self) -> None:
+        channel = "UC0123456789012345678901"
+
+        class Uploads(_FakePlaylistYoutubeDL):
+            def extract_info(self, url, *, download):
+                info = super().extract_info(url, download=download)
+                info.update(channel_id=channel, uploader_id="@owner")
+                info["entries"][3].update(url="https://www.youtube.com/watch?v=MnOpQr456_-")
+                info["entries"].append(dict(info["entries"][3], id="NotOwner123", channel_id="UC" + "A" * 22))
+                return info
+
+        for shorts in (True, False):
+            tab = "shorts" if shorts else "videos"
+            result = channel_page.watch_channel({"channel": channel, "tab": tab, "page": 1}, ydl_factory=Uploads)
+            items = result["items"]
+            self.assertEqual(result["tab"], tab)
+            self.assertEqual(result["channel"], channel)
+            self.assertEqual(Uploads.last_url, f"https://www.youtube.com/channel/{channel}/" +
+                             ("shorts" if shorts else "videos"))
+            self.assertEqual(Uploads.last_options["playliststart"], 13 if shorts else 21)
+            self.assertEqual(Uploads.last_options["playlistend"], 25 if shorts else 41)
+            self.assertEqual([row["id"] for row in items], ["AbCdEf123_-" if shorts else "MnOpQr456_-"])
+            self.assertEqual(items[0]["channelID"], channel)
+            self.assertEqual(items[0]["handle"], "@owner")
+            self.assertNotIn("must-not-leak", json.dumps(items))
+        for change in ({"channel": "@owner"}, {"channel": "UC" + "X" * 22}, {"channel": channel + "/.."},
+                       {"page": True}, {"page": 5}, {"shorts": 1}, {"cookies": "unknown"}):
+            with self.subTest(change=change), self.assertRaises(extractor.SafeExtractionFailure):
+                channel_page.watch_channel({"channel": channel, **change}, ydl_factory=Uploads)
+
+    def test_channel_art_about_links_and_post_polls_do_not_copy_renderer_commands(self) -> None:
+        owner = "UC" + "A" * 22
+        header = {"metadata": {"contentMetadataViewModel": {"metadataRows": [
+            {"metadataParts": [{"accessibilityLabel": "21.5 million subscribers"},
+                               {"text": {"content": "560 videos"}}]}]}}}
+        profile = channel_page._read_header({
+            "channel": "Public channel", "uploader_id": "@owner", "channel_is_verified": True,
+            "thumbnails": [
+                {"url": "https://yt3.googleusercontent.com/artwork123=s88", "id": "avatar_uncropped"},
+                {"url": "https://yt3.ggpht.com/banner9876=w1600", "id": "banner_uncropped"},
+            ]}, header, ["featured", "videos", "community", "playables"])
+        self.assertEqual(profile["followers"], 21_500_000)
+        self.assertEqual(profile["videoCount"], 560)
+        self.assertEqual(profile["tabs"], ["home", "videos", "posts"])
+        self.assertEqual([profile["avatarID"], profile["bannerID"]], ["artwork123", "banner9876"])
+        self.assertIsNone(channel_page._art("https://yt3.ggpht.com/artwork123?sig=untrusted"))
+        about = {"aboutChannelViewModel": {"channelId": owner, "links": [
+            {"channelExternalLinkViewModel": {"title": {"content": "Contact"}, "link": {"content": url},
+                                                "navigationEndpoint": {"url": "https://example.org?tracking"}}}
+            for url in ["example.com/@creator?lang=en", "https://example.com?sig=private",
+                        "http://example.com", "https://name:pass@example.com", "data:image/png"] ]}}
+        self.assertEqual(channel_page._read_about(about, owner)["links"],
+                         [{"name": "Contact", "address": "https://example.com/@creator"}])
+        with self.assertRaises(extractor.SafeExtractionFailure):
+            channel_page._read_about(about, "UC" + "B" * 22)
+        post = {"postId": "Ug0123456789", "authorEndpoint": {"browseEndpoint": {"browseId": owner}},
+                "contentText": {"runs": [{"text": "See https://youtu.be/AbCdEf123_-"}]},
+                "backstageAttachment": {"pollRenderer": {"choices": [
+                    {"text": {"simpleText": "Option 1"}, "selectServiceEndpoint": {"private": "not-for-app"}},
+                    {"text": "Option 2"}]}}}
+        posts = channel_page._read_posts([{"backstagePostRenderer": post}] * 2, owner)
+        self.assertEqual(len(posts), 1)
+        self.assertEqual(posts[0]["video"], "AbCdEf123_-")
+        self.assertEqual(posts[0]["choices"], ["Option 1", "Option 2"])
+        self.assertNotIn("not-for-app", json.dumps(posts))
+        self.assertFalse(channel_page._read_posts({"backstagePostRenderer": post}, "UC" + "B" * 22))
+
+    def test_channel_sorting_and_playlists_require_exact_choices(self) -> None:
+        selected = {"content": {"richGridRenderer": {
+            "header": [{"chipViewModel": {"text": "Popular", "selected": True}}]}}}
+        channel_page._sort_grid(None, None, {}, {}, selected, "popular")
+        with self.assertRaises(extractor.SafeExtractionFailure):
+            channel_page._sort_grid(None, None, {}, {}, selected, "oldest")
+        thumbnail = {"image": {"sources": [{"url": "https://i.ytimg.com/vi/AbCdEf123_-/hqdefault.jpg"}]},
+                     "badges": [{"thumbnailBadgeViewModel": {"text": "5"}}]}
+        item = {"contentId": "PLabcdefgh", "contentType": "LOCKUP_CONTENT_TYPE_PLAYLIST",
+                "metadata": {"lockupMetadataViewModel": {"title": {"content": "My playlist"}}},
+                "contentImage": {"collectionThumbnailViewModel": {
+                    "primaryThumbnail": {"thumbnailViewModel": thumbnail}}}}
+        rows = channel_page._read_playlists([{"lockupViewModel": candidate} for candidate in
+                                             [item, dict(item, contentId="PL/invalid"), item]])
+        self.assertEqual(rows, [{"id": "PLabcdefgh", "title": "My playlist", "cover": "AbCdEf123_-", "count": 5}])
+        for bad in ({"tab": "home", "page": 1}, {"tab": "playlist", "playlist": "PL/invalid"},
+                    {"tab": "playlists", "sort": "popular"}, {"tab": "posts", "sort": "oldest"}):
+            with self.assertRaises(extractor.SafeExtractionFailure):
+                channel_page.watch_channel({"channel": "UC" + "A" * 22, **bad}, ydl_factory=_FakePlaylistYoutubeDL)
+
+    def test_watch_stream_has_no_account_and_only_uses_matching_public_combined_media(self) -> None:
+        request = {"action": "watch_stream", "id": "AbCdEf123_-"}
+        movie = dict(protocol="https", ext="mp4", height=360, acodec="mp4a.40.2", vcodec="avc1.64001F",
+                     url="https://example.googlevideo.com/videoplayback", http_headers={"Authorization": "private"})
+        data = dict(id=request["id"], availability="public", formats=[
+            movie, dict(movie, protocol="m3u8_native", height=720, url="https://host.googlevideo.com/index.m3u8"),
+            dict(movie, height=1080, url="https://unrelated.invalid/videoplayback"),
+            dict(movie, height=1080, acodec="none"), dict(movie, height=1080, has_drm=True)])
+
+        class Sources(_FakePlaylistYoutubeDL):
+            def extract_info(self, url, *, download):
+                assert not download
+                assert url == "https://www.youtube.com/watch?v=AbCdEf123_-"
+                return data
+
+        response = extractor.watch_stream(request, ydl_factory=Sources)
+        self.assertEqual([source["height"] for source in response["sources"]], [720, 360])
+        self.assertNotIn("captionURL", response["sources"][0])
+        published = "https://www.youtube.com/api/timedtext?v=AbCdEf123_-&fmt=vtt&lang=en"
+        other = published.replace("lang=en", "lang=es")
+        data["subtitles"] = {"es": [dict(ext="vtt", url=other)]}
+        data["automatic_captions"] = {"en-orig": [dict(ext="vtt", url=published)]}
+        self.assertEqual(extractor.watch_stream(request, ydl_factory=Sources)["sources"][0]["captionURL"], published)
+        self.assertEqual(extractor.watch_stream(dict(request, language="es"), ydl_factory=Sources)["sources"][0]["captionURL"], other)
+        del data["automatic_captions"]
+        for invalid in (published.replace("youtube.com", "example.com"), published.replace("vtt", "json3"),
+                        published + "&v=AbCdEf123_-", published.replace("AbCdEf123_-", "ZbCdEf123_-"),
+                        published + "&tlang=ru", published.replace("api/timedtext", "watch")):
+            data["subtitles"] = {"en": [dict(ext="vtt", url=invalid)]}
+            self.assertNotIn("captionURL", extractor.watch_stream(request, ydl_factory=Sources)["sources"][0])
+        with self.assertRaises(extractor.SafeExtractionFailure):
+            extractor.watch_stream(dict(request, language="en&v=other"), ydl_factory=Sources)
+        self.assertNotIn("Authorization", json.dumps(response))
+        self.assertNotIn("cookiefile", Sources.last_options)
+        for change in (dict(age_limit=18), dict(availability="private"), dict(playable_in_embed=False),
+                       dict(is_live=True), dict(has_drm=True)):
+            original = dict(data)
+            data.update(change)
+            self.assertEqual(extractor.watch_stream(request, ydl_factory=Sources)["sources"], [])
+            data.clear()
+            data.update(original)
+        with self.assertRaises(extractor.SafeExtractionFailure):
+            extractor.watch_stream(dict(request, account_cookies=[]), ydl_factory=Sources)
+        data.update(id="ZbCdEf123_-")
+        with self.assertRaises(extractor.SafeExtractionFailure):
+            extractor.watch_stream(request, ydl_factory=Sources)
+
+    def test_watch_hls_uses_one_verified_master_or_keeps_the_combined_fallback(self) -> None:
+        request = {"action": "watch_stream", "id": "AbCdEf123_-"}
+        base = "https://media.googlevideo.com/"
+        master = base + "playlist/index.m3u8"
+        video = dict(protocol="m3u8_native", ext="mp4", vcodec="avc1.640028", acodec="none",
+                     height=1080, manifest_url=master, url=base + "video.m3u8", available_at=12)
+        audio = dict(protocol="m3u8_native", ext="m4a", vcodec="none", acodec="mp4a.40.2",
+                     manifest_url=master, url=base + "audio.m3u8", available_at=18)
+        direct = dict(protocol="https", ext="mp4", vcodec="avc1.4d401e", acodec="mp4a.40.2",
+                      height=360, url=base + "movie.mp4")
+
+        def resolve(*rows):
+            class Sources(_FakePlaylistYoutubeDL):
+                def extract_info(self, url, *, download):
+                    return dict(id=request["id"], availability="public", formats=[direct, *rows])
+            return extractor.watch_stream(request, ydl_factory=Sources)["sources"]
+
+        choices = resolve(video, dict(video, height=720), audio)
+        self.assertEqual(choices[0], {"url": master, "height": 1080, "hls": True, "availableAt": 18})
+        self.assertEqual(choices[1:], resolve())
+        self.assertEqual(resolve(dict(video, width=1080, height=1920), audio), choices)
+        self.assertEqual(resolve(dict(direct, width=720, height=1280))[0]["height"], 720)
+        for width, height in [(1440, 2560), (1920, 1280), (3840, 2160), (2560, 1176)]:
+            self.assertEqual(resolve(dict(video, width=width, height=height), audio)[0]["height"], min(width, height))
+        for width, height in [(0, 720), (2161, 3840), (99999, 1280), (None, 1920)]:
+            self.assertEqual(resolve(dict(video, width=width, height=height), audio), resolve())
+        self.assertEqual(resolve(video), resolve())
+        self.assertEqual(resolve(audio), resolve())
+        for extra in (dict(manifest_url=base + "other.m3u8"), dict(url="https://example.org/track.m3u8"),
+                      dict(has_drm=True), dict(cookies=":private"), dict(hls_aes={}), dict(available_at=-1)):
+            self.assertEqual(resolve(video, dict(audio, **extra)), resolve())
+        self.assertEqual(resolve(video, audio, dict(video, height=720, has_drm=True)), resolve())
+        unrelated = "https://example.org/playlist.m3u8"
+        self.assertEqual(resolve(dict(video, manifest_url=unrelated), dict(audio, manifest_url=unrelated)), resolve())
+
+    def test_watch_playback_returns_safe_metadata_and_reuses_only_matching_discussion(self) -> None:
+        video_id = "AbCdEf123_-"
+        class Sources(_FakePlaylistYoutubeDL):
+            def extract_info(self, url, *, download):
+                return dict(id=video_id, title="Public sample", availability="public",
+                            like_count=21, comment_count=135, description="token=must-not-leak",
+                            formats=[dict(protocol="https", height=360, ext="mp4", vcodec="avc1", acodec="mp4a",
+                                          url="https://cdn.googlevideo.com/movie")])
+
+        def capture(ydl, *, search, discussion):
+            discussion.append({"itemSectionRenderer": {"sectionIdentifier": "comment-item-section"}})
+            return {}
+
+        with patch.object(extractor, "_watch_artwork", capture):
+            start = extractor.watch_stream({"id": video_id}, ydl_factory=Sources)
+        summary = start["summary"]
+        self.assertEqual((summary["likes"], summary["commentCount"]), (21, 135))
+        self.assertFalse(summary["commentsAvailable"])
+        self.assertNotIn("must-not-leak", json.dumps(start))
+        self.assertNotIn("googlevideo", json.dumps(summary))
+        self.assertFalse(Sources.last_options["getcomments"])
+        self.assertEqual(Sources.last_options["extractor_args"]["youtube"]["player_client"], ["visionos"])
+        pending = extractor._watch_discussion
+        with patch("yt_dlp.extractor.youtube.YoutubeIE") as youtube:
+            read = youtube.return_value.extract_comments
+            read.return_value.return_value = {"comments": [dict(id="one", parent="root", text="Hello")]}
+            result = extractor.watch_details({"id": video_id}, ydl_factory=Sources)
+            self.assertEqual(result["comments"][0]["text"], "Hello")
+            self.assertEqual(result["commentCount"], 135)
+            self.assertIsNone(extractor._watch_discussion)
+            read.assert_called_once()
+            for marker, requested in [(pending[0], "MnOpQr456_-"), (0, video_id)]:
+                extractor._watch_discussion = (marker, summary, pending[2])
+                with patch.object(Sources, "extract_info", side_effect=RuntimeError("new page required")):
+                    with self.assertRaisesRegex(RuntimeError, "new page required"):
+                        extractor.watch_details({"id": requested}, ydl_factory=Sources)
+            read.assert_called_once()
+
+    def test_watch_discussion_preserves_reported_totals_and_binds_replies_to_video(self) -> None:
+        class Discussion(_FakePlaylistYoutubeDL):
+            def extract_info(self, url, *, download, process):
+                assert not download and not process
+                assert url == "https://www.youtube.com/watch?v=AbCdEf123_-"
+                return dict(id="AbCdEf123_-", title="Short film", like_count=20, comment_count=500,
+                            description="token=must-not-leak", url="https://signed.invalid/")
+
+            def process_ie_result(self, info, *, download):
+                assert not download
+                info.update(comment_count=4, comments=[
+                    dict(id="one", parent="root", text="First", author="@user", like_count=0,
+                         author_thumbnail="https://signed.invalid/"),
+                    dict(id="one.reply", parent="one", text="Thanks", author_is_uploader=True),
+                    dict(id="one", text="duplicate"),
+                    dict(id="orphan", parent="missing", text="Unrelated"),
+                ])
+                return info
+
+        request = {"action": "watch_details", "id": "AbCdEf123_-"}
+        page = extractor.watch_details(request, ydl_factory=Discussion)
+        self.assertEqual(page["commentCount"], 500)
+        self.assertEqual([c["id"] for c in page["comments"]], ["one", "one.reply"])
+        self.assertTrue(page["comments"][1]["creator"])
+        self.assertEqual(page["likes"], 20)
+        self.assertNotIn("must-not-leak", json.dumps(page))
+        self.assertNotIn("signed.invalid", json.dumps(page))
+        self.assertNotIn("cookiefile", Discussion.last_options)
+        self.assertEqual(Discussion.last_options["extractor_args"]["youtube"]["max_comments"][0], "24")
+        self.assertEqual(Discussion.last_options["extractor_args"]["youtube"]["comment_sort"], ["top"])
+        extractor.watch_details(request | {"sort": "new"}, ydl_factory=Discussion)
+        self.assertEqual(Discussion.last_options["extractor_args"]["youtube"]["comment_sort"], ["new"])
+        extractor.watch_details(request | {"topCount": 25, "replyCount": 3}, ydl_factory=Discussion)
+        self.assertEqual(Discussion.last_options["extractor_args"]["youtube"]["max_comments"], ["100", "25", "75", "3", "2"])
+        empty = extractor.watch_details(request | {"topCount": 0, "replyCount": 0}, ydl_factory=Discussion)
+        self.assertFalse(Discussion.last_options["getcomments"])
+        self.assertEqual(empty["comments"], [])
+        for invalid in ({"id": "bad"}, {"account_cookies": []}, {"sort": "private"}, {"expanded": 1},
+                        {"topCount": 10}, {"topCount": 101, "replyCount": 3}, {"topCount": 25, "replyCount": True},
+                        {"sort": "new", "topCount": 25, "replyCount": 3}):
+            with self.assertRaises(extractor.SafeExtractionFailure):
+                extractor.watch_details(request | invalid, ydl_factory=Discussion)
+
+        class Mismatch(Discussion):
+            def process_ie_result(self, info, *, download):
+                return {"id": "MnOpQr456_-", "comments": []}
+        with self.assertRaises(extractor.SafeExtractionFailure):
+            extractor.watch_details(request, ydl_factory=Mismatch)
 
     def test_playlist_action_is_bounded_flat_and_secret_free(self) -> None:
         result = extractor.extract_playlist(

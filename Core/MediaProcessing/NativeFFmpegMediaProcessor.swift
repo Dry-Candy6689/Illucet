@@ -203,14 +203,13 @@ actor NativeFFmpegMediaProcessor: MediaProcessor {
                         "A trim request requires a range and video codec."
                     )
                 }
-                let trimEditURL = Self.stagedURL(
-                    for: request.destinationURL
-                )
-                cleanupURLs.append(trimEditURL)
+                // The passthrough export's edit list hides prerequisite
+                // frames on both sides of the cut. Tag the staged file in
+                // the same pass so a second mux cannot discard them.
                 let edit = Task.detached(priority: .utility) {
                     try await AVFoundationMediaEditor.trim(
                         inputURL: mediaURL,
-                        outputURL: trimEditURL,
+                        outputURL: stagedURL,
                         range: range,
                         mode: mode,
                         codec: codec,
@@ -223,8 +222,9 @@ actor NativeFFmpegMediaProcessor: MediaProcessor {
                             .expectedAudioChannelCount,
                         audioBitRate: request.output.audio.bitRate,
                         container: request.output.container,
-                        metadata: .empty,
-                        preserveMetadata: false,
+                        fastStart: request.output.fastStart,
+                        metadata: request.metadata,
+                        preserveMetadata: request.output.preserveMetadata,
                         operationID: request.operationID,
                         progress: progress
                     )
@@ -241,30 +241,6 @@ actor NativeFFmpegMediaProcessor: MediaProcessor {
                     edit.cancel()
                 }
                 activeBurns[request.operationID] = nil
-                guard let native = NativeFFmpegOperation(
-                    operationID: request.operationID,
-                    progress: progress
-                ) else {
-                    throw MediaProcessorError.nativeFailure(
-                        "Could not create a native metadata publication job."
-                    )
-                }
-                active[request.operationID] = native
-                try await withTaskCancellationHandler {
-                    try await Task.detached(priority: .utility) {
-                        try Self.republishMetadata(
-                            request,
-                            inputURL: trimEditURL,
-                            destinationURL: stagedURL,
-                            native: native
-                        )
-                    }.value
-                } onCancel: {
-                    native.cancel()
-                }
-                active[request.operationID] = nil
-                try fileManager.removeItem(at: trimEditURL)
-                cleanupURLs.removeAll { $0 == trimEditURL }
                 execution = editExecution
             } else if case let .removeRanges(
                 mediaURL,
@@ -896,7 +872,8 @@ actor NativeFFmpegMediaProcessor: MediaProcessor {
                     channelLayout: stream.channelLayout.isEmpty
                         ? nil
                         : stream.channelLayout,
-                    bitsPerSample: nil
+                    bitsPerSample: nil,
+                    activeAACBitRate: stream.activeAACBitRate
                 )
                 : nil
             return MediaStreamProbe(

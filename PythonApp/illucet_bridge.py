@@ -11,6 +11,8 @@ from typing import Any
 
 import _illucet_native
 import illucet_ytdlp_extractor
+import illucet_watch_channel
+import illucet_watch_search
 import illucet_ytdlp_provider
 
 
@@ -33,7 +35,7 @@ def _event(kind: str, **payload: Any) -> None:
     )
 
 
-def _envelope(action: str, data: dict[str, Any]) -> str:
+def _envelope(action: str, data: Any) -> str:
     return json.dumps(
         {"ok": True, "action": action, "data": data},
         ensure_ascii=False,
@@ -442,6 +444,21 @@ def _dispatch_request(request_json: str) -> str:
         return _quickjs_spin()
     if action == "extract_metadata":
         return _extract_metadata(request)
+    if action in ("watch_search", "watch_results", "watch_search_playlist", "watch_channel", "watch_details", "watch_stream"):
+        try:
+            function = {"watch_search": illucet_ytdlp_extractor.watch_search,
+                        "watch_results": illucet_watch_search.results,
+                        "watch_search_playlist": illucet_watch_search.playlist,
+                        "watch_channel": illucet_watch_channel.watch_channel,
+                        "watch_details": illucet_ytdlp_extractor.watch_details,
+                        "watch_stream": illucet_ytdlp_extractor.watch_stream}[action]
+            return _envelope(action, function(request))
+        except illucet_ytdlp_provider.IllucetProviderCancelled:
+            raise IllucetCancelled("Watch request cancelled.") from None
+        except illucet_ytdlp_extractor.SafeExtractionFailure as error:
+            return _error_envelope(action, error)
+        except Exception as error:
+            return _error_envelope(action, illucet_ytdlp_extractor.classify_extraction_error(error))
     if action == "extract_playlist":
         return _extract_playlist(request)
     if action == "resolve_streams":

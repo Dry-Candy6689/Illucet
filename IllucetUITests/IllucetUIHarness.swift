@@ -9,6 +9,10 @@ extension XCTestCase {
         file: StaticString = #filePath,
         line: UInt = #line
     ) {
+        if name == "Queue", !app.buttons["navigation.queue"].exists || !app.buttons["navigation.queue"].isHittable {
+            selectWorkspaceTab("Download", in: app, file: file, line: line)
+            _ = app.buttons["navigation.queue"].waitForExistence(timeout: 3)
+        }
         if let control = workspaceTabControls(name, in: app).first(where: \.isHittable) {
             control.tap()
             dismissWorkspaceSidebar(in: app)
@@ -52,7 +56,7 @@ extension XCTestCase {
             predicate: NSPredicate { _, _ in
                 let content = app.descendants(matching: .any).matching(NSPredicate(
                     format: "identifier IN %@",
-                    ["tab.download", "tab.queue", "tab.history", "tab.settings"]
+                    ["tab.watch", "tab.upload", "tab.download", "tab.queue", "tab.history", "tab.settings", "watch.navigation.home"]
                 )).firstMatch
                 return content.exists || self.workspaceTabControls("Download", in: app)
                     .contains(where: \.exists)
@@ -298,15 +302,17 @@ extension XCTestCase {
         // is visible. Resolve all matches and let the caller choose a hittable
         // element, instead of letting a single subscript choose a hidden one.
         let icon = [
+            "Watch": "play.rectangle", "Upload": "arrow.up.circle",
             "Download": "arrow.down.circle", "Queue": "list.bullet.rectangle",
             "History": "clock.arrow.circlepath", "Settings": "gearshape",
         ][name] ?? name
+        let label = name == "Watch" ? "Open Flow" : name
         return app.buttons.matching(identifier: "navigation." + name.lowercased()).allElementsBoundByIndex
-            + app.tabBars.buttons.matching(identifier: name).allElementsBoundByIndex
-            + app.buttons.matching(identifier: name).allElementsBoundByIndex
-            + app.cells.matching(identifier: name).allElementsBoundByIndex
+            + app.tabBars.buttons.matching(identifier: label).allElementsBoundByIndex
+            + app.buttons.matching(identifier: label).allElementsBoundByIndex
+            + app.cells.matching(identifier: label).allElementsBoundByIndex
             + app.cells.matching(identifier: icon).allElementsBoundByIndex
-            + app.cells.containing(.staticText, identifier: name).allElementsBoundByIndex
-            + app.collectionViews.staticTexts.matching(identifier: name).allElementsBoundByIndex
+            + app.cells.containing(.staticText, identifier: label).allElementsBoundByIndex
+            + app.collectionViews.staticTexts.matching(identifier: label).allElementsBoundByIndex
     }
 }

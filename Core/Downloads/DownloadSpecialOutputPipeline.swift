@@ -46,7 +46,7 @@ final class DownloadSpecialOutputPipeline: @unchecked Sendable {
         let settings = await context.settingsSnapshot()
         let requiredBytes = Int64(plans.count)
             * Int64(WebVTTProcessor.maximumInputBytes * 2)
-        try await storage.preflight(
+        try storage.preflight(
             requiredBytes: requiredBytes,
             reserveBytes: settings.minimumFreeSpaceReserveBytes
         )
@@ -124,7 +124,7 @@ final class DownloadSpecialOutputPipeline: @unchecked Sendable {
     ) async throws -> DownloadJob {
         var job = initialJob
         let settings = await context.settingsSnapshot()
-        try await storage.preflight(
+        try storage.preflight(
             requiredBytes: 50 * 1_024 * 1_024,
             reserveBytes: settings.minimumFreeSpaceReserveBytes
         )
@@ -235,7 +235,7 @@ final class DownloadSpecialOutputPipeline: @unchecked Sendable {
                                                       formatID: DownloadConfiguration.originalImageFormatID)
         guard ["http", "https"].contains(source.protocolName) else { throw StreamResolutionError.unsupportedProtocol(source.protocolName) }
         let settings = await context.settingsSnapshot()
-        if let bytes = source.expectedBytes { try await storage.preflight(requiredBytes: bytes, reserveBytes: settings.minimumFreeSpaceReserveBytes) }
+        if let bytes = source.expectedBytes { try storage.preflight(requiredBytes: bytes, reserveBytes: settings.minimumFreeSpaceReserveBytes) }
         let extensionValue = source.fileExtension?.lowercased() ?? "image"
         guard ["jpg", "jpeg", "png", "webp", "gif", "heic", "avif", "image"].contains(extensionValue) else { throw StreamResolutionError.invalidResponse }
         let destination = root.appending(path: "image.\(extensionValue)")

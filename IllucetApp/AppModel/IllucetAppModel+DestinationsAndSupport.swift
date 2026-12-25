@@ -10,13 +10,16 @@ extension IllucetAppModel {
         let normalized = OutputCapabilityMatrix.normalized(settings)
         if normalized != settings {
             settings = normalized
-            return
         }
-        snapshot.settings = settings
-        let currentSettings = settings
+        // Some edits also originate outside the Settings tab (e.g. an
+        // account picker). Its observer can report the same edit again.
+        guard lastAppliedSettings != normalized else { return }
+        lastAppliedSettings = normalized
+        snapshot.settings = normalized
+        let currentSettings = normalized
         let bookmark = snapshot.filesFolderBookmark
         Task {
-            await liveActivityController.synchronize(jobs: jobs, enabled: settings.liveActivities && !fixtureMode)
+            await liveActivityController.synchronize(jobs: jobs, enabled: currentSettings.liveActivities && !fixtureMode)
             await sponsorBlockDiagnostics.setEnabled(
                 currentSettings.sponsorBlockDiagnosticLoggingEnabled
             )
@@ -298,6 +301,15 @@ extension IllucetAppModel {
 
     func refreshAvailableStorage() {
         storage.availableBytes = storageManager.availableCapacity()
+    }
+
+    /// Settings and its Storage detail often appear one after the other.
+    /// Explicit refreshes and filesystem changes always bypass this reuse.
+    func requestStorageSummaryIfNeeded(now: Date = .now) {
+        guard !isRefreshingStorage else { return }
+        if let measured = storageRefreshedAt,
+           (0..<10).contains(now.timeIntervalSince(measured)) { return }
+        requestStorageRefresh()
     }
 
     func refreshStorage() async {

@@ -268,7 +268,7 @@ final class DownloadPipelineRunner: @unchecked Sendable {
             metadata: metadata
         ) {
             let settings = await context.settingsSnapshot()
-            try await storage.preflight(
+            try storage.preflight(
                 requiredBytes: required,
                 reserveBytes: settings.minimumFreeSpaceReserveBytes
             )

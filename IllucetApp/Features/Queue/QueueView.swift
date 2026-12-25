@@ -16,7 +16,7 @@ struct QueueView: View {
     @AppStorage("queue.displayOrder") private var displayOrder: QueueDisplayOrder = .newestFirst
 
     var body: some View {
-        NavigationStack {
+        Group {
             ZStack {
                 IllucetBackground()
                 if model.batches.isEmpty && unbatchedJobs.isEmpty {
@@ -57,6 +57,7 @@ struct QueueView: View {
                 }
             }
             .navigationTitle("Queue")
+            .navigationBarTitleDisplayMode(.inline)
             .onAppear {
                 if UserDefaults.standard.string(forKey: "queue.displayOrder") == "Queue priority" {
                     UserDefaults.standard.set(QueueDisplayOrder.newestFirst.rawValue, forKey: "queue.displayOrder")
@@ -80,6 +81,12 @@ struct QueueView: View {
                 Button("Cancel", role: .cancel) {}
             } message: { Text("Downloaded files and History are kept.") }
             .toolbar {
+                ToolbarItem(placement: .principal) {
+                    Button("Queue") { model.selectTab(.queue) }
+                        .font(.headline).foregroundStyle(.primary)
+                        .accessibilityIdentifier("navigation.queue")
+                        .accessibilityHint("Scroll to the top of the queue")
+                }
                 ToolbarItem(placement: .topBarLeading) {
                     Button {
                         model.presentsDownloadArchive = true

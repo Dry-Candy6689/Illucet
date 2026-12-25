@@ -173,7 +173,7 @@ extension IllucetAppModel {
             sharedLinkInbox.removeAll { $0.id == link.id }
         } catch { alert = AppAlert(title: "Couldn’t remove link", message: "The saved link remains available. Try again.") }
     }
-    func receiveSharedLink(_ url: URL) {
+    func receiveSharedLink(_ url: URL, behaviorOverride: SharedLinkBehavior? = nil) {
         guard let safe = SharedLinkParser.canonicalURL(url), MediaSite.recognize(safe) != nil else { return }
         if pendingSharedLink != nil || presentsMetadata || presentsConfiguration || presentsPlaylistBatch || presentsConfirmation || presentsQuickStartConfirmation {
             do {
@@ -191,7 +191,7 @@ extension IllucetAppModel {
             presentsSharedLinkChoice = true
             return
         }
-        applySharedLinkBehavior(preferences.behavior)
+        applySharedLinkBehavior(behaviorOverride ?? preferences.behavior)
     }
     func applySharedLinkBehavior(_ behavior: SharedLinkBehavior, rememberChoice: Bool = false) {
         guard let url = pendingSharedLink, !startupState.blocksInteraction, !isAnalyzing else { return }

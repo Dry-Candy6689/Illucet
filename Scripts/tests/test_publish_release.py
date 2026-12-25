@@ -20,14 +20,14 @@ TAG = 'v1.0.5'
 SHA = 'a' * 40
 
 
-def bundle(seed=b'original', *, version=TAG[1:], profile=False):
+def bundle(seed=b'original', *, version=TAG[1:], build='8', profile=False):
     result = {name: seed + name.encode() for name in publisher.PAYLOADS}
     ipa = io.BytesIO()
     with zipfile.ZipFile(ipa, 'w') as archive:
         archive.writestr('Payload/Illucet.app/Info.plist', plistlib.dumps({
             'CFBundleIdentifier': 'com.local.illucet',
             'CFBundleShortVersionString': version,
-            'CFBundleVersion': '8',
+            'CFBundleVersion': build,
             'MinimumOSVersion': '26.0',
             'NSPhotoLibraryAddUsageDescription': 'Save selected media to Photos.',
         }))
@@ -133,6 +133,70 @@ class PublicationTests(unittest.TestCase):
         self.assertEqual(version['version'], '1.1.0')
         self.assertIn('/releases/download/v1.1.0/', version['downloadURL'])
         self.assertEqual(version['sha256'], hashlib.sha256(newer.data[publisher.IPA]).hexdigest())
+
+    def publish_flow(self):
+        for name, data in bundle(version='1.5.0', build='23').items():
+            (self.directory / name).write_bytes(data)
+        api = FakeGitHub()
+        publisher.run(api, 'v1.5.0', SHA, self.directory)
+        return api
+
+    def test_flow_feed_keeps_the_last_ipa_and_uses_tagged_device_screenshots(self):
+        api = self.publish_flow()
+        source = json.loads(api.data[publisher.STORE_SOURCE])
+        app, = source['apps']
+        latest, previous = app['versions']
+        self.assertEqual(source['identifier'], 'com.local.illucet.source')
+        self.assertEqual((latest['version'], latest['buildVersion']), ('1.5.0', '23'))
+        self.assertEqual(latest['downloadURL'], app['downloadURL'])
+        self.assertIn('Flow', latest['localizedDescription'])
+        self.assertEqual(previous['downloadURL'],
+                         f'https://github.com/{api.repo}/releases/download/v1.1.0/Illucet.ipa')
+        self.assertEqual((previous['version'], previous['buildVersion'], previous['size']),
+                         ('1.1.0', '11', 67948120))
+        self.assertEqual(previous['sha256'], 'e07467c64ac21f2487bca087085281d88239261aea29855bc94401b9c7a08e82')
+        self.assertEqual(set(app['screenshots']), {'iphone', 'ipad'})
+        for device, shots in app['screenshots'].items():
+            self.assertGreater(len(shots), 1)
+            for shot in shots:
+                self.assertIn(f'/{api.repo}/v1.5.0/docs/screenshots/1.5/{device}-', shot['imageURL'])
+                self.assertGreater(shot['width'], 0)
+                self.assertGreater(shot['height'], 0)
+        self.assertGreater(app['screenshots']['ipad'][0]['width'], app['screenshots']['ipad'][0]['height'])
+        publisher.run(api, 'v1.5.0', SHA, verify_only=True)
+
+    def test_flow_release_requires_its_complete_store_feed(self):
+        api = self.publish_flow()
+        original = api.data.pop(publisher.STORE_SOURCE)
+        with self.assertRaisesRegex(publisher.ReleaseError, 'incomplete'):
+            publisher.run(api, 'v1.5.0', SHA, verify_only=True)
+        for change in ('remove previous', 'switch URLs', 'replace screenshot', 'reverse'):
+            with self.subTest(change=change):
+                source = json.loads(original)
+                app = source['apps'][0]
+                if change == 'remove previous':
+                    app['versions'].pop()
+                elif change == 'switch URLs':
+                    app['versions'][1]['downloadURL'] = app['downloadURL']
+                elif change == 'replace screenshot':
+                    app['screenshots']['iphone'][0]['imageURL'] = 'https://example.org/image.png'
+                else:
+                    app['versions'].reverse()
+                api.data[publisher.STORE_SOURCE] = json.dumps(source).encode()
+                with self.assertRaisesRegex(publisher.ReleaseError, 'Store source'):
+                    publisher.run(api, 'v1.5.0', SHA, verify_only=True)
+
+    def test_store_rejects_a_duplicate_or_newer_version_in_the_archive(self):
+        entry = json.loads(publisher.listing_path('v1.5.0').read_text())['previousVersions'][0]
+        for entries in [[entry, entry], [dict(entry, version='2.0.0')], [dict(entry, sha256='bad')]]:
+            with self.assertRaises(publisher.ReleaseError):
+                publisher.previous_versions('https://example.org', '1.5.0', entries)
+
+    def test_publishing_promotes_the_verified_app_release(self):
+        api = publisher.GitHub(FakeGitHub.repo)
+        with patch.object(api, 'command') as command:
+            api.publish('v1.5.0')
+        command.assert_called_once_with('release', 'edit', 'v1.5.0', '--draft=false', '--latest')
 
     def test_rejects_published_source_pointing_to_different_ipa(self):
         api = FakeGitHub()

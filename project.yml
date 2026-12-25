@@ -29,10 +29,10 @@ settings:
     INFOPLIST_KEY_UILaunchScreen_Generation: YES
     INFOPLIST_KEY_NSPhotoLibraryAddUsageDescription: "Save compatible completed videos to Photos when you choose that destination."
     INFOPLIST_KEY_NSPhotoLibraryUsageDescription: "Show and save the completed video you explicitly selected."
-    INFOPLIST_KEY_UIBackgroundModes: "fetch processing"
+    INFOPLIST_KEY_UIBackgroundModes: "audio fetch processing"
     INFOPLIST_KEY_UISupportedInterfaceOrientations: "UIInterfaceOrientationPortrait UIInterfaceOrientationPortraitUpsideDown UIInterfaceOrientationLandscapeLeft UIInterfaceOrientationLandscapeRight"
-    CURRENT_PROJECT_VERSION: 11
-    MARKETING_VERSION: 1.1.0
+    CURRENT_PROJECT_VERSION: 23
+    MARKETING_VERSION: 1.5.0
 
 targets:
   Illucet:

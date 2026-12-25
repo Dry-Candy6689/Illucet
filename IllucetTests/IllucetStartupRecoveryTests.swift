@@ -4,6 +4,52 @@ import Testing
 
 @MainActor
 struct IllucetStartupRecoveryTests {
+    @Test func flowKeepsExistingStartPageAndBackupIdentity() throws {
+        let data = Data(#""Watch""#.utf8)
+        let page = try JSONDecoder().decode(AppStartPage.self, from: data)
+        #expect(page == .watch)
+        #expect(page.displayName == "Flow")
+        #expect(AppTab.watch.displayName == page.displayName)
+        #expect(try JSONEncoder().encode(page) == data)
+    }
+
+    @Test(arguments: [AppStartPage.download, .upload, .watch])
+    func startPageAppliesToNewSessionsOnly(_ page: AppStartPage) async throws {
+        let root = temporaryRoot()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let persistence = IllucetPersistence(rootURL: root)
+        var snapshot = IllucetSnapshot.empty
+        snapshot.settings.startPage = page
+        try await persistence.save(snapshot)
+        let model = IllucetAppModel(persistence: persistence, fixtureModeOverride: true)
+        defer { stopObservation(model) }
+        try await waitForPreparation(model)
+        #expect(model.selectedTab.rawValue == page.rawValue)
+        model.selectTab(.history)
+        model.settings.startPage = .watch
+        await model.persistImmediately()
+        #expect(model.selectedTab == .history)
+        #expect(try await persistence.load().settings.startPage == .watch)
+        let job = try #require(URL(string: "\(AppIdentity.URLScheme)://job/\(UUID())"))
+        model.receiveDeepLink(job)
+        #expect(model.selectedTab == .queue)
+    }
+
+    @Test func notificationWinsOverWatchStartPage() async throws {
+        let root = temporaryRoot()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let persistence = IllucetPersistence(rootURL: root)
+        var snapshot = IllucetSnapshot.empty
+        snapshot.settings.startPage = .watch
+        try await persistence.save(snapshot)
+        let model = IllucetAppModel(persistence: persistence, fixtureModeOverride: true)
+        defer { stopObservation(model) }
+        model.selectedTab = .upload
+        try await waitForPreparation(model)
+        #expect(model.selectedTab == .upload)
+        #expect(try JSONDecoder().decode(AppStartPage.self, from: Data(#""Unsupported""#.utf8)) == .download)
+    }
+
     @Test
     func futureSchemaBlocksNewWorkAndRetryKeepsTheOriginalFile() async throws {
         let root = temporaryRoot()

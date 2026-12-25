@@ -14,6 +14,7 @@ import json
 from pathlib import Path
 import plistlib
 import re
+import struct
 import subprocess
 import tempfile
 import zipfile
@@ -63,6 +64,51 @@ def verify_bundle(directory: Path) -> None:
             raise ReleaseError(f'Checksum mismatch: {name}')
 
 
+def listing_path(tag: str) -> Path:
+    return ROOT / 'docs' / 'releases' / f'{tag[1:]}.json'
+
+
+def store_screenshots(repo: str, tag: str, groups: dict) -> dict:
+    result = {}
+    for device, names in groups.items():
+        if device not in ('iphone', 'ipad') or not names:
+            raise ReleaseError('Invalid Store screenshot group')
+        result[device] = []
+        for name in names:
+            if not re.fullmatch(device + r'-[a-z0-9-]+', name):
+                raise ReleaseError('Invalid Store screenshot name')
+            path = Path('docs/screenshots') / tag[1:].rsplit('.', 1)[0] / f'{name}.png'
+            checked_file(ROOT / path)
+            with (ROOT / path).open('rb') as image:
+                header = image.read(24)
+            if len(header) != 24 or header[:16] != b'\x89PNG\r\n\x1a\n\x00\x00\x00\rIHDR':
+                raise ReleaseError(f'Invalid Store screenshot: {name}')
+            width, height = struct.unpack('>II', header[16:])
+            result[device].append({
+                'imageURL': f'https://raw.githubusercontent.com/{repo}/{tag}/{path}',
+                'width': width, 'height': height,
+            })
+    return result
+
+
+def previous_versions(website: str, version: str, entries: list[dict]) -> list[dict]:
+    # Clients use array order to select the update. Never link an older row to /latest.
+    previous = tuple(map(int, version.split('.')))
+    result = []
+    for entry in entries:
+        number = entry['version']
+        if not re.fullmatch(r'[0-9]+\.[0-9]+\.[0-9]+', number):
+            raise ReleaseError('Invalid previous version')
+        current = tuple(map(int, number.split('.')))
+        if (current >= previous or not re.fullmatch(r'[0-9a-f]{64}', entry['sha256'])
+                or entry['size'] <= 0 or not entry['buildVersion'] or not entry['minOSVersion']):
+            raise ReleaseError('Invalid or out-of-order previous version')
+        date.fromisoformat(entry['date'])
+        result.append({**entry, 'downloadURL': f'{website}/releases/download/v{number}/{IPA}'})
+        previous = current
+    return result
+
+
 def store_source(repo: str, release: dict, ipa: Path) -> dict:
     tag = release['tag_name']
     app_path = 'Payload/Illucet.app'
@@ -103,6 +149,10 @@ def store_source(repo: str, release: dict, ipa: Path) -> dict:
     website = f'https://github.com/{repo}'
     download = f'{website}/releases/download/{tag}/{IPA}'
     icon = f'https://raw.githubusercontent.com/{repo}/main/Design/Brand/Illucet-Light.png'
+    metadata = listing_path(tag)
+    listing = json.loads(metadata.read_text()) if metadata.is_file() else {}
+    screenshots = store_screenshots(repo, tag, listing.get('screenshots', {}))
+    older = previous_versions(website, version, listing.get('previousVersions', []))
     return {
         'name': 'Illucet',
         'identifier': 'com.local.illucet.source',
@@ -113,10 +163,12 @@ def store_source(repo: str, release: dict, ipa: Path) -> dict:
             'name': 'Illucet',
             'bundleIdentifier': bundle_id,
             'developerName': repo.split('/')[0],
-            'subtitle': 'On-device media downloader',
-            'localizedDescription': ('Save video, audio and images on iPhone and iPad. '
-                                     'Import a list of links, manage a download queue and save to Files or Photos.'),
+            'subtitle': listing.get('subtitle', 'On-device media downloader'),
+            'localizedDescription': listing.get('description',
+                'Save video, audio and images on iPhone and iPad. '
+                'Import a list of links, manage a download queue and save to Files or Photos.'),
             'iconURL': icon,
+            **({'screenshots': screenshots} if screenshots else {}),
             'category': 'utilities',
             'downloadURL': download,
             'versions': [{
@@ -124,12 +176,12 @@ def store_source(repo: str, release: dict, ipa: Path) -> dict:
                 'buildVersion': build,
                 # GitHub's creation date stays fixed when the draft is published or resumed.
                 'date': date.fromisoformat(release['created_at'][:10]).isoformat(),
-                'localizedDescription': release.get('body') or f'Illucet {version}',
+                'localizedDescription': listing.get('update') or release.get('body') or f'Illucet {version}',
                 'downloadURL': download,
                 'size': ipa.stat().st_size,
                 'sha256': digest(ipa),
                 'minOSVersion': minimum_os,
-            }],
+            }, *older],
             'appPermissions': {'entitlements': entitlements, 'privacy': privacy},
         }],
     }
@@ -202,7 +254,7 @@ class GitHub:
         self.command('release', 'upload', tag, str(path))
 
     def publish(self, tag: str) -> None:
-        self.command('release', 'edit', tag, '--draft=false')
+        self.command('release', 'edit', tag, '--draft=false', '--latest')
 
 
 def check_tag(api, tag: str, expected_sha: str) -> None:
@@ -226,7 +278,8 @@ def asset_map(release: dict, tag: str) -> dict:
 
 def verify_remote(api, release: dict, tag: str, directory: Path, *, require_store_source=False) -> None:
     assets = asset_map(release, tag)
-    names = ASSETS if require_store_source or STORE_SOURCE in assets else CHECKSUM_ASSETS
+    needs_source = require_store_source or listing_path(tag).is_file() or STORE_SOURCE in assets
+    names = ASSETS if needs_source else CHECKSUM_ASSETS
     missing = set(names) - assets.keys()
     if missing:
         raise ReleaseError('Published release is incomplete: ' + ', '.join(sorted(missing)))
@@ -237,10 +290,13 @@ def verify_remote(api, release: dict, tag: str, directory: Path, *, require_stor
         expected = store_source(api.repo, release, directory / IPA)
         source = json.loads((directory / STORE_SOURCE).read_text())
         app, = source['apps']
-        version, = app['versions']
+        version, *older = app['versions']
         expected_app = expected['apps'][0]
-        if (source.get('sourceURL') != expected['sourceURL']
+        if (source.get('identifier') != expected['identifier']
+                or source.get('sourceURL') != expected['sourceURL']
                 or app.get('marketplaceID') is not None
+                or older != expected_app['versions'][1:]
+                or app.get('screenshots') != expected_app.get('screenshots')
                 or any(app.get(key) != expected_app[key]
                        for key in ('bundleIdentifier', 'downloadURL', 'appPermissions'))
                 or any(version.get(key) != expected_value for key, expected_value in expected_app['versions'][0].items()

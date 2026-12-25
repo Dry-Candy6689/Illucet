@@ -73,6 +73,11 @@ enum OutputCapabilityMatrix {
             return [.automatic] + capability.containers
 
         case .videoAndAudio:
+            // A matching VP9 stream can be copied into WebM without a VP9
+            // encoder. The planner still checks the selected source codec.
+            if videoCodec == .automatic, audioCodec == .opus || audioCodec == .vorbis {
+                return [.automatic, .webm]
+            }
             guard let videoCapability = ConversionCapabilityMatrix.video(
                 videoCodec
             ) else {

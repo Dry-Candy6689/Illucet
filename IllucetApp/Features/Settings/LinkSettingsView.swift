@@ -102,6 +102,20 @@ struct ClipboardSettingsView: View {
     var body: some View {
         Form {
             Section {
+                Picker("Start page", selection: Binding(
+                    get: { model.settings.startPage ?? .download },
+                    set: { model.settings.startPage = $0 }
+                )) {
+                    ForEach(AppStartPage.allCases, id: \.self) { page in
+                        Text(page.displayName).tag(page)
+                    }
+                }
+                .accessibilityValue((model.settings.startPage ?? .download).displayName)
+                .accessibilityIdentifier("settings.startPage")
+            } footer: {
+                Text("Choose where a new session starts. Returning to Illucet keeps your place. Shared links and notifications open their own pages.")
+            }
+            Section {
                 Toggle("Check copied links automatically", isOn: automaticChecks)
                 Picker("When a copied link is found", selection: preferences.behavior) {
                     ForEach(ClipboardBehavior.allCases) { Text($0.rawValue).tag($0) }

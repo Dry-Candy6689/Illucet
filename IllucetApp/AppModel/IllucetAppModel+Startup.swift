@@ -23,6 +23,15 @@ extension IllucetAppModel {
         let restored = IllucetAppPersistedState.restoring(snapshot, resolver: outputResolver)
         lastPreferencesExportAt = snapshot.lastPreferencesExportAt
         settings = restored.settings
+        // A notification can arrive while storage is opening. A launch
+        // preference must never replace a more specific incoming destination.
+        if selectedTab == .download && !(fixtureMode && ProcessInfo.processInfo.arguments.contains("--ui-polish-reset")) {
+            switch settings.startPage ?? .download {
+            case .download: break
+            case .upload: selectedTab = .upload
+            case .watch: selectedTab = .watch
+            }
+        }
         await sponsorBlockDiagnostics.setEnabled(
             settings.sponsorBlockDiagnosticLoggingEnabled
         )
@@ -35,7 +44,11 @@ extension IllucetAppModel {
         firstRunState = restored.firstRunState
         updateStatus = restored.updateStatus
         diagnosticEntries = await diagnostics.allEntries()
-        if !fixtureMode { await restoreDownloadState() }
+        if !fixtureMode {
+            await restoreDownloadState()
+            let active = Set(jobs.filter { !$0.state.isTerminal }.map(\.id))
+            for record in await watchOffline.reconcile(records: history, active: active) { captureWatchExtras(record) }
+        }
         await refreshAccounts()
         if let bookmark = snapshot.filesFolderBookmark {
             do {
@@ -782,7 +795,9 @@ extension IllucetAppModel {
         if repairedMissingShare {
             scheduleSave()
         }
-        await refreshStorage()
+        // Launch and download preflight only need free space. File counts
+        // and the breakdown are requested by Settings or a storage change.
+        refreshAvailableStorage()
         updateIdleTimer()
         startupState = .ready
         scheduleSave()

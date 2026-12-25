@@ -1,21 +1,191 @@
 import SwiftUI
 import UIKit
 
-struct IllucetFloatingTabBar: View {
+extension EnvironmentValues {
+    @Entry var illucetFloatingBarHeight: CGFloat = 0
+}
+
+protocol FloatingTab: Identifiable, Hashable, RawRepresentable where RawValue == String {
+    associatedtype Glyph: View
+    @MainActor @ViewBuilder func glyph(selected: Bool) -> Glyph
+    var navigationHint: String { get }
+    var displayName: String { get }
+}
+
+extension FloatingTab {
+    var displayName: String { rawValue }
+}
+
+extension AppTab: FloatingTab {
+    var displayName: String { self == .watch ? AppStartPage.watch.displayName : rawValue }
+
+    var navigationHint: String {
+        self == .watch ? "Opens Flow with its own navigation. Exit returns to Download." : ""
+    }
+
+    @ViewBuilder func glyph(selected: Bool) -> some View {
+        if self == .watch {
+            WatchLaunchIcon()
+        } else {
+            Image(systemName: systemImage)
+        }
+    }
+}
+
+private struct WatchLaunchIcon: View {
     @Environment(\.illucetPalette) private var theme
-    @EnvironmentObject private var model: IllucetAppModel
+
+    var body: some View {
+        ZStack {
+            // Leave a real gap in the player outline so the arrow reads on
+            // glass without painting a patch of the background over it.
+            Path { frame in
+                frame.move(to: CGPoint(x: 15, y: 3))
+                frame.addLine(to: CGPoint(x: 5, y: 3))
+                frame.addQuadCurve(to: CGPoint(x: 1, y: 7), control: CGPoint(x: 1, y: 3))
+                frame.addLine(to: CGPoint(x: 1, y: 16))
+                frame.addQuadCurve(to: CGPoint(x: 5, y: 20), control: CGPoint(x: 1, y: 20))
+                frame.addLine(to: CGPoint(x: 20, y: 20))
+                frame.addQuadCurve(to: CGPoint(x: 24, y: 16), control: CGPoint(x: 24, y: 20))
+                frame.addLine(to: CGPoint(x: 24, y: 12))
+            }.stroke(style: StrokeStyle(lineWidth: 2, lineCap: .round))
+            Image(systemName: "play.fill").font(.system(size: 8, weight: .bold))
+                .position(x: 12, y: 11.5)
+            Image(systemName: "arrow.up.right").font(.system(size: 11, weight: .heavy))
+                .foregroundStyle(theme.foregroundAccent)
+                .position(x: 22.5, y: 4.5)
+        }
+        .frame(width: 28, height: 22)
+        .flipsForRightToLeftLayoutDirection(true)
+    }
+}
+
+/// The two edges suggest the previous and next clips. In the selected
+/// state the triangle is a cutout, so it works over any glass or tint.
+struct WatchShortsIcon: View {
+    var selected = false
+    var size: CGFloat = 28
+
+    var body: some View {
+        VStack(spacing: 2.45) {
+            edge
+            ZStack {
+                let card = RoundedRectangle(cornerRadius: 4.7, style: .continuous)
+                if selected { card.fill() }
+                else { card.strokeBorder(lineWidth: 2.05) }
+                Image(systemName: "play.fill").font(.system(size: 8.9, weight: .bold))
+                    .offset(x: 0.6).blendMode(selected ? .destinationOut : .normal)
+            }
+            .frame(width: 19.4, height: 18.7).compositingGroup()
+            edge
+        }
+        .fixedSize()
+        .frame(width: 28, height: 28)
+        .scaleEffect(size / 28)
+        .frame(width: size, height: size)
+        .accessibilityHidden(true)
+    }
+
+    private var edge: some View {
+        RoundedRectangle(cornerRadius: 1).fill(.foreground).frame(width: 13.8, height: 2.1)
+    }
+}
+
+enum WatchTab: String, CaseIterable, FloatingTab {
+    case home = "Home", shorts = "Shorts", profile = "You", exit = "Exit"
+    var id: String { rawValue }
+    var navigationHint: String { self == .exit ? "Returns to Download in Illucet." : "" }
+
+    @MainActor @ViewBuilder func glyph(selected: Bool) -> some View {
+        switch self {
+        case .home: Image(systemName: "house").symbolVariant(selected ? .fill : .none)
+        case .shorts: WatchShortsIcon(selected: selected)
+        case .profile: Image(systemName: "person.crop.circle").symbolVariant(selected ? .fill : .none)
+        case .exit: Image(systemName: "rectangle.portrait.and.arrow.right").symbolVariant(selected ? .fill : .none)
+        }
+    }
+
+    static func navigation(showShorts: Bool) -> [Self] {
+        allCases.filter { showShorts || $0 != .shorts }
+    }
+}
+
+/// Each bar uses one set of dimensions for layout, the moving selection and
+/// finger hit areas. Only the main workspace has a wider center destination.
+struct FloatingTabMetrics<Tab: Equatable> {
+    let spacing: CGFloat = 3
+    let width: CGFloat
+    let inset: CGFloat
+    let sideWidth: CGFloat
+    let middleWidth: CGFloat
+    private let physicalTabs: [Tab]
+    private let hasCenter: Bool
+
+    init(width: CGFloat, rightToLeft: Bool, tabs: [Tab], primary: Tab? = nil) {
+        self.width = max(0, width)
+        physicalTabs = rightToLeft ? tabs.reversed() : tabs
+        hasCenter = tabs.count % 2 == 1 && tabs[tabs.count / 2] == primary
+        let count = CGFloat(max(1, tabs.count))
+        let usable = max(0, width - spacing * (count - 1))
+        let scale: CGFloat = hasCenter ? min(1, max(0, (usable - 44 * count) / 26)) : 0
+        inset = 4 * scale
+        sideWidth = (usable - 26 * scale) / count
+        middleWidth = sideWidth + 18 * scale
+    }
+
+    func center(of tab: Tab) -> CGFloat {
+        guard let index = physicalTabs.firstIndex(of: tab) else { return width / 2 }
+        if hasCenter && index == physicalTabs.count / 2 { return width / 2 }
+        let shift = index > physicalTabs.count / 2 ? middleWidth - sideWidth + 2 * inset : 0
+        return sideWidth / 2 + CGFloat(index) * (sideWidth + spacing) + shift
+    }
+
+    func highlightWidth(at x: CGFloat) -> CGFloat {
+        guard hasCenter else { return sideWidth }
+        let distance = (middleWidth + sideWidth) / 2 + inset + spacing
+        let fraction = max(0, 1 - abs(x - width / 2) / distance)
+        return sideWidth + fraction * (middleWidth - sideWidth)
+    }
+
+    func tab(at location: CGPoint) -> Tab? {
+        // A press originating on the bar can finish in the home indicator inset.
+        guard width > 0, !physicalTabs.isEmpty, location.y >= -24,
+              location.x >= -24, location.x <= width + 24 else { return nil }
+        if !hasCenter {
+            let index = Int((location.x + spacing / 2) / (sideWidth + spacing))
+            return physicalTabs[min(max(0, index), physicalTabs.count - 1)]
+        }
+        let edge = width / 2 - (middleWidth + inset + spacing) / 2
+        if location.x >= edge, location.x <= width - edge { return physicalTabs[physicalTabs.count / 2] }
+        let sideIndex = max(0, Int((min(location.x, width - location.x) + spacing / 2) / (sideWidth + spacing)))
+        let index = min(physicalTabs.count / 2 - 1, sideIndex)
+        return physicalTabs[location.x < edge ? index : physicalTabs.count - 1 - index]
+    }
+}
+
+struct IllucetFloatingTabBar<Tab: FloatingTab>: View {
+    let items: [Tab]
+    let selected: Tab
+    var prominent: Tab?
+    var settingsAnchor: Tab?
+    var badge: QueueTabBadge?
+    var profileTab: Tab?
+    var picture: WatchProfilePicture?
+    var iconsOnly = false
+    var identifier = "navigation"
+    let select: (Tab) -> Void
+    @Environment(\.illucetPalette) private var theme
     @Environment(\.accessibilityReduceMotion) private var systemReduceMotion
     @Environment(\.layoutDirection) private var layoutDirection
-    @State private var contentSize: CGSize = .zero
     @State private var isPressing = false
     @State private var previewX: CGFloat?
     @State private var pressOrigin = CGPoint.zero
     @State private var acquisitionStartedAt: TimeInterval = 0
     @State private var maximumTravel: CGFloat = 0
-    private let itemSpacing: CGFloat = 3
     private let acquisitionDuration: TimeInterval = 0.18
+    private var itemHeight: CGFloat { iconsOnly ? 51 : 62 }
+    private var radius: CGFloat { iconsOnly ? 34 : 27 }
     private var reducesMotion: Bool { systemReduceMotion }
-    private var previewTab: AppTab { previewX.flatMap { tab(at: CGPoint(x: $0, y: 0)) } ?? model.selectedTab }
     private var selectionAnimation: Animation? {
         systemReduceMotion
             ? nil : .spring(duration: 0.10, bounce: 0.15)
@@ -27,60 +197,94 @@ struct IllucetFloatingTabBar: View {
     }
 
     var body: some View {
-        HStack(spacing: itemSpacing) {
-            ForEach(AppTab.allCases) { tab in
-                VStack(spacing: 5) {
-                    Image(systemName: tab.systemImage)
-                        .font(.system(size: 20, weight: .semibold))
+        GeometryReader { geometry in
+            tabs(FloatingTabMetrics(width: geometry.size.width, rightToLeft: layoutDirection == .rightToLeft,
+                                    tabs: items, primary: prominent))
+        }
+        .frame(height: itemHeight)
+        .padding(6)
+        .background(.regularMaterial, in: RoundedRectangle(cornerRadius: radius, style: .continuous))
+        .overlay { RoundedRectangle(cornerRadius: radius).strokeBorder(.primary.opacity(0.08), lineWidth: 0.5) }
+        .shadow(color: .black.opacity(0.12), radius: 14, y: 5)
+        .padding(.horizontal, 18).padding(.bottom, 5)
+        .environment(\.symbolVariants, .none)
+        .accessibilityElement(children: .contain)
+        .accessibilityIdentifier("\(identifier).floatingBar")
+    }
+
+    private func tabs(_ metrics: FloatingTabMetrics<Tab>) -> some View {
+        let previewTab = previewX.flatMap { metrics.tab(at: CGPoint(x: $0, y: 0)) } ?? selected
+        let x = previewX ?? metrics.center(of: selected)
+        let width = metrics.highlightWidth(at: x)
+        return HStack(spacing: metrics.spacing) {
+            ForEach(items) { tab in
+                let primary = tab == prominent
+                VStack(spacing: primary ? 3 : 5) {
+                    Group {
+                        if tab == profileTab, let picture {
+                            picture
+                                .overlay(Circle().stroke(previewTab == tab ? theme.foregroundAccent : .clear, lineWidth: 1.5))
+                        } else {
+                            tab.glyph(selected: iconsOnly && previewTab == tab)
+                        }
+                    }
+                        .font(.system(size: iconsOnly ? 23 : primary ? 22 : 20, weight: iconsOnly ? .medium : .semibold))
                         .scaleEffect(previewTab == tab ? (isPressing && !reducesMotion ? 1.16 : 1.05) : 1)
                         .animation(selectionAnimation, value: previewTab)
                         .overlay(alignment: .topTrailing) {
-                            if tab == .queue, let badge = model.queueTabBadge {
+                            if tab == prominent, let badge {
                                 queueBadge(badge)
                                     .offset(x: 12, y: -8).accessibilityHidden(true)
                             }
                         }
-                    brandedText(tab.rawValue).font(.caption2.weight(.semibold))
+                    if !iconsOnly {
+                        brandedText(tab.displayName).font(primary ? .caption.bold() : .caption2.weight(.semibold))
+                            .lineLimit(1).minimumScaleFactor(0.7).dynamicTypeSize(...DynamicTypeSize.xLarge)
+                    }
                 }
-                .frame(maxWidth: .infinity, minHeight: 52)
-                .padding(.vertical, 5)
-                .foregroundStyle(previewTab == tab ? theme.foregroundAccent : .secondary)
+                .frame(width: primary ? metrics.middleWidth : metrics.sideWidth, height: itemHeight)
+                .background {
+                    if primary {
+                        let rim = RoundedRectangle(cornerRadius: 20, style: .continuous)
+                        rim.fill(theme.foregroundAccent.opacity(0.045))
+                            .overlay {
+                                rim.strokeBorder(
+                                    LinearGradient(colors: [theme.foregroundAccent.opacity(0.55),
+                                                            theme.foregroundAccent.opacity(0.22)],
+                                                   startPoint: .topLeading, endPoint: .bottomTrailing),
+                                    lineWidth: 1
+                                )
+                            }
+                            .allowsHitTesting(false)
+                    }
+                }
+                .padding(.horizontal, primary ? metrics.inset : 0)
+                .foregroundStyle(previewTab == tab ? theme.foregroundAccent : iconsOnly ? Color.primary : .secondary)
                 .contentShape(Rectangle())
-                .pipAnchor(.settingsTab, active: tab == .settings)
-                .onTapGesture { model.selectTab(tab) }
+                .pipAnchor(.settingsTab, active: tab == settingsAnchor)
+                .onTapGesture { select(tab) }
                 .accessibilityElement(children: .ignore)
                 .accessibilityAddTraits(.isButton)
-                .accessibilityAction { model.selectTab(tab) }
-                .accessibilityLabel(tab.rawValue)
-                .accessibilityValue(tab == .queue ? model.queueTabBadge?.accessibilityLabel ?? "" : "")
-                .accessibilityAddTraits(model.selectedTab == tab ? .isSelected : [])
-                .accessibilityIdentifier("navigation.\(String(describing: tab).lowercased())")
+                .accessibilityAction { select(tab) }
+                .accessibilityLabel(tab.displayName)
+                .accessibilityHint(tab.navigationHint)
+                .accessibilityValue(tab == prominent ? badge?.accessibilityLabel ?? "" : "")
+                .accessibilityAddTraits(selected == tab ? .isSelected : [])
+                .accessibilityIdentifier("\(identifier).\(tab.rawValue.lowercased())")
             }
         }
-        .background(alignment: .leading) {
-            GeometryReader { geometry in
-                let count = CGFloat(AppTab.allCases.count)
-                let width = max(0, (geometry.size.width - itemSpacing * (count - 1)) / count)
-                let selectedIndex = AppTab.allCases.firstIndex(of: model.selectedTab) ?? 0
-                let index = CGFloat(layoutDirection == .rightToLeft
-                    ? AppTab.allCases.count - 1 - selectedIndex : selectedIndex)
-                let restingX = width / 2 + index * (width + itemSpacing)
-                let fingerX = previewX
-                // One persistent highlight moves independently of the page and
-                // buttons, avoiding insertion/removal crossfades during switching.
-                RoundedRectangle(cornerRadius: 20, style: .continuous)
-                    .fill(theme.accent.opacity(0.13))
-                    .overlay(RoundedRectangle(cornerRadius: 22).stroke(theme.outline.opacity(0.4)))
-                    .frame(width: width, height: geometry.size.height)
-                    .position(x: fingerX.map { min(max($0, width / 2), geometry.size.width - width / 2) }
-                        ?? restingX, y: geometry.size.height / 2)
-                    // Fixed total duration includes overshoot and rebound; no spring tail.
-                    .animation(isPressing ? nil : highlightAnimation, value: model.selectedTab)
-            }
-            .allowsHitTesting(false)
-            .accessibilityHidden(true)
+        .background {
+            // One persistent highlight moves independently of the page and buttons.
+            RoundedRectangle(cornerRadius: iconsOnly ? itemHeight / 2 : 20, style: .continuous)
+                .fill(theme.accent.opacity(0.13))
+                .overlay(RoundedRectangle(cornerRadius: iconsOnly ? itemHeight / 2 : 20).stroke(theme.outline.opacity(0.4)))
+                .frame(width: width, height: itemHeight)
+                .position(x: min(max(x, width / 2), metrics.width - width / 2), y: itemHeight / 2)
+                .environment(\.layoutDirection, .leftToRight)
+                .animation(isPressing ? nil : highlightAnimation, value: selected)
+                .allowsHitTesting(false)
+                .accessibilityHidden(true)
         }
-        .onGeometryChange(for: CGSize.self) { $0.size } action: { contentSize = $0 }
         .contentShape(Rectangle())
         .gesture(TabBarPressGesture { state, location in
             switch state {
@@ -90,11 +294,11 @@ struct IllucetFloatingTabBar: View {
                 maximumTravel = 0
                 acquisitionStartedAt = ProcessInfo.processInfo.systemUptime
                 withAnimation(reducesMotion ? nil : .easeOut(duration: acquisitionDuration)) {
-                    previewX = tabCenter(near: location.x)
+                    previewX = metrics.center(of: metrics.tab(at: location) ?? selected)
                 }
             case .changed:
                 maximumTravel = max(maximumTravel, hypot(location.x - pressOrigin.x, location.y - pressOrigin.y))
-                guard maximumTravel >= 3, tab(at: location) != nil else { return }
+                guard maximumTravel >= 3, metrics.tab(at: location) != nil else { return }
                 let remaining = acquisitionDuration - (ProcessInfo.processInfo.systemUptime - acquisitionStartedAt)
                 if !reducesMotion, remaining > 0 {
                     // Retarget the current glide instead of snapping if the finger
@@ -107,8 +311,8 @@ struct IllucetFloatingTabBar: View {
                 }
             case .ended:
                 maximumTravel = max(maximumTravel, hypot(location.x - pressOrigin.x, location.y - pressOrigin.y))
-                if let target = tab(at: location), maximumTravel < 8 || target != model.selectedTab {
-                    model.selectTab(target)
+                if let target = metrics.tab(at: location), maximumTravel < 8 || target != selected {
+                    select(target)
                 }
                 finishPreview()
             case .cancelled, .failed:
@@ -117,14 +321,6 @@ struct IllucetFloatingTabBar: View {
                 break
             }
         })
-        .padding(6)
-        .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 27, style: .continuous))
-        .overlay { RoundedRectangle(cornerRadius: 27).strokeBorder(.primary.opacity(0.08), lineWidth: 0.5) }
-        .shadow(color: .black.opacity(0.12), radius: 14, y: 5)
-        .padding(.horizontal, 18).padding(.bottom, 5)
-        .environment(\.symbolVariants, .none)
-        .accessibilityElement(children: .contain)
-        .accessibilityIdentifier("navigation.floatingBar")
     }
 
     @ViewBuilder
@@ -146,27 +342,6 @@ struct IllucetFloatingTabBar: View {
     private func finishPreview() {
         isPressing = false
         withAnimation(reducesMotion ? nil : .easeOut(duration: 0.11)) { previewX = nil }
-    }
-
-    private func tabCenter(near x: CGFloat) -> CGFloat {
-        let count = CGFloat(AppTab.allCases.count)
-        let width = max(0, (contentSize.width - itemSpacing * (count - 1)) / count)
-        let stride = width + itemSpacing
-        let index = min(max(floor((x + itemSpacing / 2) / stride), 0), count - 1)
-        return width / 2 + index * stride
-    }
-
-    private func tab(at location: CGPoint) -> AppTab? {
-        // A touch that began on the bar stays attached below it, including
-        // the home-indicator inset. Gestures beginning down there remain iOS-owned.
-        guard contentSize.width > 0, location.y >= -24,
-              location.x >= -24, location.x <= contentSize.width + 24
-        else { return nil }
-        let count = AppTab.allCases.count
-        let width = (contentSize.width - itemSpacing * CGFloat(count - 1)) / CGFloat(count)
-        let physicalIndex = min(max(Int((location.x + itemSpacing / 2) / (width + itemSpacing)), 0), count - 1)
-        let index = layoutDirection == .rightToLeft ? count - 1 - physicalIndex : physicalIndex
-        return AppTab.allCases[index]
     }
 }
 

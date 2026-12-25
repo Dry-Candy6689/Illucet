@@ -6,7 +6,7 @@ Native libraries and packages retain the following upstream terms. Exact source 
 No upstream project endorses Illucet.
 
 
-CPython 3.15.2
+CPython 3.15.3
 ==============
 
 A. HISTORY OF THE SOFTWARE
@@ -288,7 +288,84 @@ OTHER TORTIOUS ACTION, ARISING OUT OF OR IN CONNECTION WITH THE USE OR
 PERFORMANCE OF THIS SOFTWARE.
 
 
-FFmpeg 9.0.2 (LGPL configuration)
+Expat 2.11.0 in CPython
+=======================
+
+Copyright (c) 1998-2000 Thai Open Source Software Center Ltd and Clark Cooper
+Copyright (c) 2001-2025 Expat maintainers
+
+Permission is hereby granted, free of charge, to any person obtaining
+a copy of this software and associated documentation files (the
+"Software"), to deal in the Software without restriction, including
+without limitation the rights to use, copy, modify, merge, publish,
+distribute, sublicense, and/or sell copies of the Software, and to
+permit persons to whom the Software is furnished to do so, subject to
+the following conditions:
+
+The above copyright notice and this permission notice shall be included
+in all copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND,
+EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF
+MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT.
+IN NO EVENT SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY
+CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION OF CONTRACT,
+TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE
+SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
+
+
+HACL* in CPython
+================
+
+MIT License
+
+Copyright (c) 2016-2022 INRIA, CMU and Microsoft Corporation
+Copyright (c) 2022-2023 HACL* Contributors
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.
+
+
+CPython Apple source dependency recipes
+=======================================
+
+Copyright (c) Russell Keith-Magee.
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in
+all copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN
+THE SOFTWARE.
+
+
+FFmpeg 9.0.3 (LGPL configuration)
 =================================
 
 GNU LESSER GENERAL PUBLIC LICENSE
@@ -795,7 +872,7 @@ necessary.  Here is a sample; alter the names:
 That's all there is to it!
 
 
-LAME 4.0
+LAME 4.1
 ========
 
 GNU LIBRARY GENERAL PUBLIC LICENSE
@@ -1300,7 +1377,7 @@ in this folder). The easiest way to do this is to:
    modifications back to the LAME project, under the LGPL.
 
 
-QuickJS-ng 0.18.0 amalgamation notices
+QuickJS-ng 0.19.0 amalgamation notices
 ======================================
 
 QuickJS C atomics definitions
@@ -1701,10 +1778,10 @@ one at http://mozilla.org/MPL/2.0/.
 @(#) $RCSfile: certdata.txt,v $ $Revision: 1.80 $ $Date: 2011/11/03 15:11:58 $
 
 
-OpenSSL 3.5.9
+OpenSSL 3.5.10
 =============
 
-Source: https://raw.githubusercontent.com/openssl/openssl/openssl-3.5.9/LICENSE.txt
+Source: https://raw.githubusercontent.com/openssl/openssl/openssl-3.5.10/LICENSE.txt
 Input SHA-256: 7d5450cb2d142651b8afa315b5f238efc805dad827d91ba367d8516bc9d49e7a
 
 
@@ -1915,10 +1992,10 @@ TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE
 SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
 
 
-Zstandard 1.5.7
+Zstandard 1.6.0
 ===============
 
-Source: https://raw.githubusercontent.com/facebook/zstd/v1.5.7/LICENSE
+Source: https://raw.githubusercontent.com/facebook/zstd/v1.6.0/LICENSE
 Input SHA-256: 7055266497633c9025b777c78eb7235af13922117480ed5c674677adc381c9d8
 
 BSD License
@@ -2155,7 +2232,7 @@ SponsorBlock icon: munadikieh; upstream geometric logo attribution and provenanc
 Bundled image extraction and networking packages
 ================================================
 
-charset_normalizer-3.5.2.dist-info
+charset_normalizer-3.5.3.dist-info
 ----------------------------------
 
 LICENSE
@@ -2182,7 +2259,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 
 
-idna-3.20.dist-info
+idna-3.22.dist-info
 -------------------
 
 LICENSE.md
@@ -2219,7 +2296,7 @@ NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE OF THIS
 SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 
 
-instaloader-4.16.dist-info
+instaloader-4.16.1.dist-info
 --------------------------
 
 AUTHORS.md
@@ -2446,7 +2523,7 @@ Requests
 Copyright 2019 Kenneth Reitz
 
 
-urllib3-2.8.0.dist-info
+urllib3-2.8.1.dist-info
 -----------------------
 
 LICENSE.txt
@@ -2489,7 +2566,7 @@ THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLI
 aria2 1.37.0
 =============
 
-HTTP/HTTPS-only libaria2, linked with the pinned OpenSSL 3.5.9.
+HTTP/HTTPS-only libaria2, linked with the pinned OpenSSL 3.5.10.
 aria2 is GPL-2.0-or-later; this application combination uses GPL-3.0.
 Exact upstream source and build scripts accompany public releases.
 Source: https://github.com/aria2/aria2/releases/tag/release-1.37.0

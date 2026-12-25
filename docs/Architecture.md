@@ -7,6 +7,10 @@ transport, verification, processing and export through typed protocols.
 | Area | Owner and contract |
 | --- | --- |
 | Extraction | RuntimeEnvironment, PythonEngine, YTDLPExtractorEngine, StreamResolver; embedded CPython/yt-dlp and QuickJS return bounded typed JSON. |
+| Flow | WatchBrowser requests public metadata, paged subscriptions and Shorts. WatchFeed ranks and interleaves them locally. WatchLibrary owns device-only history, feedback, Saved, playlists, the play queue and optional download output. |
+| Playback | WatchViewer mounts one active player. YouTubePlayback uses AVPlayer for eligible videos and Shorts with a nonpersistent YouTube embed as fallback. Only a full-length video attaches to WatchMovieSession for Picture in Picture and remote controls. WatchVideoPage holds comments in memory. |
+| YouTube access | YouTubeAuthorization keeps Upload and Flow grants separate in device-only Keychain services. Neither connection uses site download sessions. |
+| Upload | UploadFiles owns local copies and verified suffixes. UploadCoordinator persists state and reconciles native BackgroundVideoTransfer tasks. Only a matching receipt can enable a link. |
 | Transfers | StreamDownloadService owns URLSession and delegates. Direct/Range, DASH and HLS acquisition preserve exact selected identity. |
 | HLS | Parser/resolver → sequential staging and optional AES-128-CBC decryption → HLSLocalStreamAssembler → job-local publication. |
 | DASH | Ordered fragment staging → DASHLocalStreamAssembler → job-local publication. |
@@ -20,6 +24,77 @@ transport, verification, processing and export through typed protocols.
 | Presentation | App-model composition owns service wiring and observable state; feature views own presentation. Custom floating tabs support iPhone; iPad keeps native adaptive navigation. |
 
 ## Invariants
+
+- The five top-level destinations are Flow, Upload, Download, History and
+  Settings. Queue is a destination under Download. Its original selection,
+  notification, badge and job-detail routes remain addressable.
+- Flow opens above the main tabs and hides them from touch and VoiceOver.
+  The window retains its feed between visits. Within Flow, the shared
+  floating bar switches between Home, optional Shorts
+  and the profile. Exit restores Download. Flow history and download history
+  use separate stores. Profile pictures, playlist covers and API responses
+  stay out of playback records.
+- AppSettings.startPage selects a normal cold launch. Explicit link, notification
+  and shortcut routes retain priority. WatchBreakSession counts actual viewing
+  time in the current process. Only settings and quiet-until-tomorrow persist.
+- WatchHistoryStore writes one local SwiftData row per profile and video.
+  It migrates older device history to Guest. The feed indexes all watched and
+  finished IDs, while the profile and search load detail rows in pages.
+  A change of Flow channel invalidates an open player's history writes.
+  WatchHistoryArchive exports the complete active profile without its identifier.
+  Import validates the whole file, checks the active destination and saves
+  once. Newer positions and previous completions survive duplicate entries.
+- Flow stream URLs and timed text stay in memory. Require the requested
+  YouTube ID, public or unlisted availability, an eligible media host and no
+  access restrictions. Reuse SecureSubtitleTransport and WebVTTProcessor.
+  Adaptive playback uses an original multivariant HLS playlist only when
+  the audio and video renditions share a validated master. Retain a combined
+  progressive option when supplied. On unmetered networks Flow can resolve
+  up to two visible videos sequentially, or three in a three-column grid.
+  A tap cancels unrelated pending lookups.
+  WatchPlaybackBuffer shares a pending preview
+  with the selected video. It reuses up to three exact-ID results in memory for
+  90 seconds and clears them on background, memory warning, account change or exit.
+  One paused AVPlayer can prepare the queue head or next suggestion for up to
+  15 minutes. The vertical viewer prioritizes adjacent Shorts on unmetered
+  Wi-Fi or Ethernet. It prepares one first and measures buffer growth or
+  observed delivery rate before preparing up to two more sequentially.
+  When paging forward, one additional slot keeps the previous native Short
+  paused and muted for up to two minutes. Leaving Shorts, switching accounts,
+  backgrounding, memory pressure, Low Power Mode or serious heat releases it.
+  Reuse requires the same video ID and stream URL. No media enters Downloads.
+  Keep the existing Watch storage keys, profile IDs and routes across the Flow rename.
+  Flow cards and offline saves share a thumbnail request and its fallback images
+  by video ID and portrait variant. Cancelling the last consumer stops the request.
+  Successful images use a bounded memory cache. A failed request can be retried.
+  Playback resolution returns a sanitized summary before discussion and related
+  search work. Python can reuse a public comment section once within 45 seconds.
+  Shorts and previews pause in the background, disable external playback
+  and never attach to Picture in Picture. The dock and landscape player retain
+  the original AVPlayerLayer and clock. Returning to the app reclaims automatic
+  Picture in Picture and leaves manually started windows alone.
+  The root view defers the first top-edge
+  swipe to an expanded movie so pulling down can exit full screen.
+- WatchPlaybackSettings separates playback defaults, seek-bar style and
+  SponsorBlock actions from download output. WatchLibrary holds the two session
+  speeds and locks only in memory. WatchSpeedDrag arms on downward travel and
+  cancels on reversal. The player commits only on release. WatchTimeline validates markers
+  against the current duration. Only overlapping automatic skips can extend a
+  jump. A preview never requests community segments.
+- Video drops are accepted only for one movie. Selection freezes the upload
+  defaults and channel. Any change before Quick Upload sends requires review.
+  AVFoundation reads display metadata from the imported copy. The verified
+  original bytes or a verified suffix form the background transfer body.
+  See [YouTube connections](YouTube.md) and [upload recovery](BackgroundBehavior.md#youtube-uploads).
+- Flow account writes require a separate optional grant and a user action.
+  Recheck the connected channel before each change. Flow downloads share the
+  Shortcuts admission checks, preserving the draft and inbox. Public search
+  and comments use guest extraction regardless of which channels are connected.
+  Download edits require a separate opt-in and map only automatic skips to cuts.
+- WatchOfflineStore ties each request to the admitted job UUID and video ID.
+  The history event starts best-effort public metadata capture after publication.
+  Pending requests survive relaunch. Offline playback uses SavedOutputResolver
+  and a local snapshot. Third-party dislike estimates require opt-in.
 
 - Python resolves metadata and ephemeral URLs; native URLSession normally downloads media.
   The explicit yt-dlp engine uses an in-process downloader under the same Swift job,
@@ -47,9 +122,10 @@ Detailed contracts: [background behavior](BackgroundBehavior.md),
 [native processing](NativeFFmpegBridgeArchitecture.md), [Python](EmbeddedPython.md)
 and [JavaScript](JavaScriptRuntime.md).
 
-Link intake stays separate from extraction: `SharedLinkInbox` accepts canonical
-webpage URLs for the recognized sites in an App Group, and app-model routing
-preserves existing drafts and required decisions.
+`SharedLinkInbox` accepts canonical webpage URLs for recognized sites. It uses
+the configured App Group or the app's private container when a Personal Team
+build explicitly disables the group. An inaccessible group fails without
+switching stores. App-model routing preserves drafts and required decisions.
 Inbox records retain a presentation date so foreground refresh offers each saved
 link once without deleting recovery copies. The action picker can remember a
 sharing preference; manual reopening remains available in Saved shared links.
@@ -121,6 +197,8 @@ Structural media verification seeks to non-keyframe packets near the tail, so
 long GOPs cannot consume its inspection budget before reaching the sampled region.
 The 320-packet/64 MiB limits and per-stream tail checks remain; representative
 decode windows still seek to keyframes and verify decoded frames at their targets.
+Both manual trim modes check the opening, middle and tail. The opening seek
+includes any keyframe needed before the visible cut and cannot skip ahead.
 
 `SubtitlePickerCatalog` builds a URL-free search index off the main actor; the sheet
 renders choices lazily while binding exact track/format selections to configuration.
@@ -142,6 +220,11 @@ processing, with the same step for exported chapter splits. Other video containe
 reject this choice; legacy separate-image preferences and audio artwork remain distinct.
 Native stream copy preserves media, subtitles and chapter markers; output verification
 checks artwork, stream identity properties, timing, metadata and chapter equivalence.
+Automatic conversion prefers an equivalent decodable source when the native
+sample verifier cannot decode AV1. WebM with Opus or Vorbis can copy VP9.
+Accurate trims inherit unspecified AAC sample rate and channel count from the
+verified input. Manual trims publish metadata in the staged AVFoundation export
+so the edit list retains the frames needed to decode the cut boundaries.
 Extra files defaults collapsed; chapter help and SponsorBlock Settings help are on demand.
 iPhone tab selection uses one custom moving highlight with a fixed 150 ms cubic timing
 curve (0.1, 1.35, 0.2, 1), including overshoot and rebound. Horizontal drags move the
