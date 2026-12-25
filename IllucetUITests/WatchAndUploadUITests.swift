@@ -2094,6 +2094,10 @@ extension WatchAndUploadUITests {
             app.buttons["Done"].tap()
             home.tap()
             startMovie(app)
+            // Keep the controls visible while checking layout and taking screenshots.
+            let playback = app.buttons["watch.playPause"]
+            playback.tap()
+            XCTAssertTrue(waitFor(playback, label: "Play"))
             XCTAssertTrue(app.staticTexts["watch.movieTitle"].waitForExistence(timeout: 5))
             XCTAssertFalse(app.buttons["watch.description"].exists)
             XCTAssertEqual(home.exists, showBar)

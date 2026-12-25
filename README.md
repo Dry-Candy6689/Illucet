@@ -19,9 +19,7 @@ Open **Sources → +** in either store and paste this [source URL](https://githu
 https://github.com/Dry-Candy6689/Illucet/releases/latest/download/illucet-source.json
 ```
 
-Add the source, find **Illucet** and tap **Free**. Already added it? Refresh your sources and install the update. The URL stays the same across releases. Your store signs the app with your Apple account.
-
-## Inside Illucet
+Already using the source? Refresh it to get the update.
 
 <p>
   <a href="docs/screenshots/1.5/iphone-download.png"><img src="docs/screenshots/1.5/iphone-download.png" alt="Download a link or import a list" width="24%"></a>
@@ -30,35 +28,28 @@ Add the source, find **Illucet** and tap **Free**. Already added it? Refresh you
   <a href="docs/screenshots/1.5/iphone-upload.png"><img src="docs/screenshots/1.5/iphone-upload.png" alt="Upload a video from Photos or Files with Unlisted selected" width="24%"></a>
 </p>
 
-### Download
+## Download
 
-Paste a link, share it with the Illucet Shortcut or import a list. Save video, audio, subtitles, thumbnails and supported post images to Illucet, Files or Photos. Trim a clip, convert a file, choose chapters or remove selected SponsorBlock segments. Open **Queue** at the top right for active jobs and **History** for completed downloads.
+Save videos, audio, subtitles and images to Illucet, Files or Photos. Queue a list of links, trim a clip or convert a file. Processing happens on your device.
 
-Transfers and processing run on your device with native transfers, optional aria2, yt-dlp, QuickJS and FFmpeg. Illucet needs no separate account or server. Background completion depends on [iOS execution limits](docs/BackgroundBehavior.md#shortcut-startup).
+## Illucet Flow
 
-### Watch in Flow
+Watch YouTube videos and Shorts, read comments and save videos offline. No account needed.
 
-Tap **Flow** on iPhone or **Open Flow** on iPad. The bottom bar changes to **Home**, **Shorts**, **You** and **Exit**. Tap **You → ⚙︎** for Flow settings. **Exit** takes you back to Download.
+[Sign in](docs/YouTube.md) for subscriptions and YouTube playlists. You can also give Flow permission to like videos and post comments. You’ll need a Google Cloud project, and account features use its API quota.
 
-| How you use Flow | What you get |
-| --- | --- |
-| Guest | Search public videos, browse channels, watch Shorts, read comments, keep local playlists and resume where you stopped. No Google setup required. |
-| Signed in | See your channel, subscriptions, ratings and YouTube playlists. Flow can mix subscriptions into your feed. Access starts read-only. |
-| Signed in with **Allow YouTube actions** | Subscribe, rate videos, add to a YouTube playlist or post a public top-level comment when you choose. |
+Flow has its own recommendations. History and the queue stay on your device. [See Flow on iPad](docs/YouTube.md#youtube-accounts)
 
-**Should I sign in?** Stay a guest if you only want to watch. Connecting takes a one-time Google Cloud setup, uses your project's API quota and gives Illucet access to the channel data you approve. You may need to reconnect. Flow builds its own feed. Watch history, resume positions, the play queue and recommendation feedback stay on this device, even when signed in.
+## Upload
 
-[See Flow on iPad, compare permissions and set up Google access](docs/YouTube.md) · [Playback and offline downloads](docs/YouTube.md#save-queue-or-download)
+I added Upload so I could share recordings that were too big for Discord’s free attachment limit. Upload to your YouTube channel and send the link.
 
-### Share large videos
+Videos default to **Unlisted**. [Anyone with the link can watch and reshare it](https://support.google.com/youtube/answer/157177).
 
-I built **Upload** because I wanted to share long recordings in Discord and other chats when the files were too large for a free attachment. Choose a video from Photos or Files, or drop it into Illucet. Review it, upload it to your YouTube channel and share the link.
+Download, Flow and Upload have separate sign-ins.
 
-**Unlisted** is the default. [Anyone with the link can watch and reshare it](https://support.google.com/youtube/answer/157177). Choose **Private** for a restricted audience. [Upload guide](docs/YouTube.md#share-a-video)
-
-Download, Flow and Upload have separate sign-ins. You can use just the features you need. To choose which page opens at launch, go to **Settings → App opening & clipboard → Start page**.
-
-## Build
+<details>
+<summary>Build from source</summary>
 
 Requires Xcode 27, XcodeGen and iOS/iPadOS 26 or later.
 
@@ -71,6 +62,8 @@ xcodegen generate
 
 Open `IllucetApp.xcodeproj`. Select your own signing team for device builds.
 See [build instructions](docs/BuildFromScratch.md) for prerequisites and building runtimes from source.
+
+</details>
 
 [Development & tests](docs/Development.md) · [Architecture](docs/Architecture.md) · [Known limitations](docs/KnownLimitations.md) · [Contributing](CONTRIBUTING.md)
 

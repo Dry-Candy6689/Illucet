@@ -3,6 +3,14 @@ import Testing
 import WebKit
 @testable import Illucet
 
+@MainActor private final class FixtureNavigation: NSObject, WKNavigationDelegate {
+    var finished: WKNavigation?
+
+    func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
+        finished = navigation
+    }
+}
+
 extension EmbeddedRuntimeTests {
     @Test("Authorized external asset refresh", .enabled(if: ProcessInfo.processInfo.environment["ILLUCET_ASSET_REFRESH_LIVE"] == "1"))
     @MainActor func authorizedExternalAssetRefresh() async throws {
@@ -37,6 +45,8 @@ extension EmbeddedRuntimeTests {
         let configuration = WKWebViewConfiguration()
         configuration.websiteDataStore = .nonPersistent()
         let browser = WKWebView(frame: .zero, configuration: configuration)
+        let pages = FixtureNavigation()
+        browser.navigationDelegate = pages
         defer { browser.stopLoading() }
         let cases: [(String, String?)] = [
             ("<main>This is a private community</main>", "private_media"),
@@ -44,8 +54,14 @@ extension EmbeddedRuntimeTests {
             ("<shreddit-post id='t3_other'></shreddit-post>", nil)
         ]
         for (body, error) in cases {
-            browser.loadHTMLString("<!doctype html><meta http-equiv='Content-Security-Policy' content=\"default-src 'none'\">" + body, baseURL: nil)
-            for _ in 0..<50 where browser.isLoading { try await Task.sleep(for: .milliseconds(20)) }
+            let html = "<!doctype html><meta http-equiv='Content-Security-Policy' content=\"default-src 'none'\">" + body
+            let page = try #require(browser.loadHTMLString(html, baseURL: nil))
+            // A cold WebKit process may still show the previous document after a second.
+            let deadline = ContinuousClock.now + .seconds(10)
+            while pages.finished !== page, ContinuousClock.now < deadline {
+                try await Task.sleep(for: .milliseconds(20))
+            }
+            try #require(pages.finished === page, "WebKit did not finish loading the local test page")
             let raw = try await browser.callAsyncJavaScript(RedditPageLoader.readPost,
                 arguments: ["postID": "abc123", "hasAccount": false], in: nil, contentWorld: .page)
             let text = try #require(raw as? String)

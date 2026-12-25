@@ -37,13 +37,7 @@ For a focused offline check on an available iOS simulator, run
 DEVELOPER_DIR=/Applications/Xcode.app/Contents/Developer ILLUCET_SIMULATOR_ID=<simulator-uuid> Scripts/verify.sh quick
 ```
 
-The first run builds the app. Repeat runs reuse Xcode's build cache. Set
-`ILLUCET_DERIVED_DATA_PATH` to reuse a specific scratch directory. The quick
-suite checks audio seeks and silence, video selection, clean and damaged
-cuts, cancellation, subtitle timing, upload options, thumbnail handling,
-automatic captions, storage scans and repeated settings edits. It
-requires every selected test to pass. Run `simulator` for the full offline
-suite and static checks. Live and UI tests stay separate.
+Set `ILLUCET_DERIVED_DATA_PATH` to reuse a build folder. Run `simulator` for the full offline suite and static checks. Live and UI tests run separately.
 
 ## aria2 transfer engine
 
@@ -64,19 +58,8 @@ queue admission separately from actual transfer execution.
 
 ## Simulator regression
 
-`YouTubeUploadTests` runs offline with generated movies, injected OAuth and
-resumable responses, plus an actual background URLSession against loopback.
-`WatchTests` covers identity, local ranking, playback, day and category filters,
-the queue and playlists, separate download settings and Google API reads and
-writes with fake responses. `WatchHistoryArchiveTests` covers multiple pages,
-profile isolation, malformed input and recency when merging. The Flow UI tests
-cover Files export and import, switching bars, channels, profile access, search,
-progress strips and resuming, landscape, two-finger gestures, the movable player,
-separate player defaults, download overrides and skip prompts with Undo.
-They also check that Exit stays tappable during the entry animation at large
-text sizes and that scrolling comments keeps the same Short selected. Segment
-examples run offline without contacting SponsorBlock.
-`WatchAndUploadUITests` uses isolated previews for normal UI runs. Picker tests
+Flow and Upload use local fixtures and simulated account responses during offline tests.
+Picker tests
 require `ILLUCET_PICKER_FIXTURE=1` in the UI runner, an isolated simulator with
 one three-second video in Photos and `Illucet-sample.mp4` in On My iPhone.
 The same runner flag enables `BackgroundUploadUITests` on a simulator. This
