@@ -1067,16 +1067,19 @@ struct DownloadCoordinatorTests {
             metadata: metadata,
             configuration: CoordinatorHLSScenario.configuration
         )
-        try await waitUntil {
-            harness.recorder.jobs(job.id).contains {
-                $0.state == .completed || $0.state == .failed
-            }
+        // Give the real URLSession delegate a bounded wall-clock window.
+        // Include the last stage and transfer count if it does not finish.
+        let deadline = ContinuousClock.now + .seconds(15)
+        while !harness.recorder.jobs(job.id).contains(where: { $0.state.isTerminal || $0.state == .needsAttention }),
+              ContinuousClock.now < deadline {
+            try await Task.sleep(for: .milliseconds(10))
         }
 
         let snapshots = harness.recorder.jobs(job.id)
-        let terminal = try #require(snapshots.last {
-            $0.state == .completed || $0.state == .failed
-        })
+        let stage = snapshots.last?.stage.rawValue ?? "no stage"
+        let requests = CoordinatorEncryptedHLSResourceURLProtocol.requestedPaths.count
+        let terminal = try #require(snapshots.last(where: { $0.state == .completed || $0.state == .failed }),
+            Comment(rawValue: "HLS did not finish at \(stage) after \(requests) fixture requests"))
         #expect(
             terminal.state == .completed,
             Comment(rawValue: terminal.errorMessage
@@ -5310,9 +5313,6 @@ private final class CoordinatorEncryptedHLSResourceURLProtocol:
     nonisolated(unsafe) private static var requestedPathStorage: [String] = []
     nonisolated(unsafe) private static var taskDescriptionStorage: [String?] = []
 
-    private let stateLock = NSLock()
-    private var stopped = false
-
     static var requestedPaths: [String] {
         lock.withLock { requestedPathStorage }
     }
@@ -5330,7 +5330,9 @@ private final class CoordinatorEncryptedHLSResourceURLProtocol:
     }
 
     override class func canInit(with request: URLRequest) -> Bool {
-        request.url?.host?.hasSuffix(".googlevideo.com") == true
+        // This protocol is installed only on the fixture session.
+        // An unexpected URL must fail locally rather than reach the network.
+        true
     }
 
     override class func canonicalRequest(
@@ -5340,23 +5342,18 @@ private final class CoordinatorEncryptedHLSResourceURLProtocol:
     }
 
     override func startLoading() {
-        guard let URL = request.url else { return }
+        guard let URL = request.url, URL.scheme == "https",
+              URL.host == CoordinatorHLSScenario.mediaURL.host else {
+            client?.urlProtocol(self, didFailWithError: URLError(.badURL))
+            return
+        }
         let body = Self.lock.withLock { () -> Data? in
             Self.requestedPathStorage.append(URL.path)
             Self.taskDescriptionStorage.append(task?.taskDescription)
             return Self.responses[URL.path]
         }
-        DispatchQueue.global(qos: .utility).async { [weak self] in
-            self?.respond(to: URL, body: body)
-        }
-    }
-
-    override func stopLoading() {
-        stateLock.withLock { stopped = true }
-    }
-
-    private func respond(to URL: URL, body: Data?) {
-        guard !stateLock.withLock({ stopped }) else { return }
+        // The complete response is already in memory. Deliver callbacks
+        // on the URL loading thread in order, without another queue hop.
         guard let body else {
             client?.urlProtocol(
                 self,
@@ -5373,6 +5370,7 @@ private final class CoordinatorEncryptedHLSResourceURLProtocol:
                 "Content-Encoding": "identity",
             ]
         ) else {
+            client?.urlProtocol(self, didFailWithError: URLError(.badServerResponse))
             return
         }
         client?.urlProtocol(
@@ -5383,6 +5381,8 @@ private final class CoordinatorEncryptedHLSResourceURLProtocol:
         client?.urlProtocol(self, didLoad: body)
         client?.urlProtocolDidFinishLoading(self)
     }
+
+    override func stopLoading() {}
 }
 
 private actor CoordinatorHLSCallRecorder {
