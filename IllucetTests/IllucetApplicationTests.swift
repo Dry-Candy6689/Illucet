@@ -704,15 +704,23 @@ struct IllucetApplicationTests {
             votes: 1,
             isLocked: false
         )
+        let root = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
         let model = IllucetAppModel(
             sponsorBlockService: SponsorBlockStaticService(
                 availableSegments: [segment]
-            )
+            ),
+            persistence: IllucetPersistence(rootURL: root),
+            fixtureModeOverride: true
         )
+        // Restoration applies the saved logging choice. Finish it before
+        // exercising the default and then explicitly opting in.
+        await model.startupTask?.value
+        try #require(!model.settings.sponsorBlockDiagnosticLoggingEnabled)
         await model.diagnostics.clear()
         defer {
+            model.saveTask?.cancel()
             model.sponsorBlockPreviewTask?.cancel()
-            Task { await model.diagnostics.clear() }
         }
         model.analyzedMetadata = DeveloperFixtures.media
         var policy = SponsorBlockPolicy(
@@ -747,6 +755,7 @@ struct IllucetApplicationTests {
         #expect(text.contains("segment_count=1"))
         #expect(!text.contains(segment.segmentID))
         #expect(!text.contains(DeveloperFixtures.media.videoID))
+        await model.diagnostics.clear()
     }
 
     @Test

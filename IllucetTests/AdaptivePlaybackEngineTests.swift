@@ -95,8 +95,12 @@ struct AdaptivePlaybackEngineTests {
         for index in 0..<10 {
             try video.insertTimeRange(range, of: track, at: CMTimeMultiply(range.duration, multiplier: Int32(index)))
         }
-        let clip = try #require(timeline.copy() as? AVComposition)
-        func freshPlayer() -> AVPlayer { WatchCaptions.player(item: AVPlayerItem(asset: clip)) }
+        // Build one standalone fixture, so each player can open a plain file
+        // without scheduling a new ten-part composition on the simulator.
+        let clip = folder.appending(path: "caption-fixture.mp4")
+        let export = try #require(AVAssetExportSession(asset: timeline, presetName: AVAssetExportPresetPassthrough))
+        try await export.export(to: clip, as: .mp4)
+        func freshPlayer() -> AVPlayer { WatchCaptions.player(item: AVPlayerItem(url: clip)) }
         // This fixture has no audio. Session changes from another test
         // should not interrupt the caption and preview checks.
         let audio = WatchMovieAudio(notifications: NotificationCenter()) { _ in }
@@ -105,9 +109,13 @@ struct AdaptivePlaybackEngineTests {
             private(set) var calls = [Bool]()
             func record(playing: Bool) { calls.append(playing) }
         }
-        func wait(_ step: String, _ check: @MainActor () async -> Bool) async throws {
-            let end = ContinuousClock.now + .seconds(5)
+        func wait(_ step: String, opening: YouTubePlayback? = nil,
+                  _ check: @MainActor () async -> Bool) async throws {
+            // Allow the native player's own startup watchdog to run. Keep
+            // the shorter deadline for CC actions once the clip is playing.
+            let end = ContinuousClock.now + .seconds(opening == nil ? 5 : 15)
             while !(await check()) {
+                if let opening { try #require(opening.startIssue == nil, Comment(rawValue: step)) }
                 try #require(ContinuousClock.now < end, Comment(rawValue: step))
                 try await Task.sleep(for: .milliseconds(10))
             }
@@ -124,7 +132,7 @@ struct AdaptivePlaybackEngineTests {
                 }
             }
             defer { job.cancel() }
-            try await wait("\(kind) should start and advance") { playback.hasPlayed && playback.position > 0 }
+            try await wait("\(kind) should start and advance", opening: playback) { playback.hasPlayed && playback.position > 0 }
             playback.pause()
             #expect(playback.captions == false)
             #expect(await reads.calls.isEmpty)
@@ -154,7 +162,9 @@ struct AdaptivePlaybackEngineTests {
                 }
             }
             defer { previewJob.cancel() }
-            try await wait("Preview should advance before enabling captions") { preview.hasPlayed && preview.position > 0 }
+            try await wait("Preview should advance before enabling captions", opening: preview) {
+                preview.hasPlayed && preview.position > 0
+            }
             #expect(await checks.calls.isEmpty)
             #expect(preview.captions == false)
             let start = preview.position
@@ -178,6 +188,7 @@ struct AdaptivePlaybackEngineTests {
             }
         }
         defer { waiting.continuation.finish(); job.cancel() }
+        try await wait("Short should start before automatic captions", opening: playback) { playback.hasPlayed }
         try await wait("Automatic captions should start only after playback") { await reads.calls.count == 1 }
         #expect(await reads.calls == [true])
         playback.setCaptions(false)
@@ -197,7 +208,7 @@ struct AdaptivePlaybackEngineTests {
             }
         }
         defer { request.cancel() }
-        try await wait("Movie should start before retrying captions") { retry.hasPlayed }
+        try await wait("Movie should start before retrying captions", opening: retry) { retry.hasPlayed }
         retry.pause()
         retry.setCaptions(true)
         try await wait("A failed caption load should allow a retry") { retry.captions == false }
