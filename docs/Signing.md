@@ -14,7 +14,7 @@ https://github.com/Dry-Candy6689/Illucet/releases/latest/download/illucet-source
 
 If you already added this source, refresh it to see the update. To keep local data, update the existing install with the same signing account and bundle ID. Deleting the app removes its local data. Back up important files before changing signing setups. Hold the Illucet icon and choose **Save history and preferences** to export settings and Flow history to a file outside Illucet.
 
-Manual downloads are available for [1.6.0](https://github.com/Dry-Candy6689/Illucet/releases/download/v1.6.0/Illucet.ipa) and [1.5.0](https://github.com/Dry-Candy6689/Illucet/releases/download/v1.5.0/Illucet.ipa). Older builds may be unable to read data saved by a newer build.
+Manual downloads are available for [1.6.0](https://github.com/Dry-Candy6689/Illucet/releases/download/v1.6.0/Illucet.ipa) and [1.1.0 without Flow](https://github.com/Dry-Candy6689/Illucet/releases/download/v1.1.0/Illucet.ipa). Older builds may be unable to read data saved by a newer build.
 
 The feed and IPA are public GitHub downloads. This source uses Classic sideloading. AltStore PAL uses a separate distribution format for notarized apps.
 

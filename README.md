@@ -7,7 +7,7 @@
 
 Download media on iPhone and iPad, watch YouTube in **Illucet Flow** and share large videos by link.
 
-**[Download 1.6.0](https://github.com/Dry-Candy6689/Illucet/releases/download/v1.6.0/Illucet.ipa)** · [What's new and checksums](https://github.com/Dry-Candy6689/Illucet/releases/tag/v1.6.0) · [Previous version 1.5.0](https://github.com/Dry-Candy6689/Illucet/releases/download/v1.5.0/Illucet.ipa)
+**[Download 1.6.0](https://github.com/Dry-Candy6689/Illucet/releases/download/v1.6.0/Illucet.ipa)** · [What's new and checksums](https://github.com/Dry-Candy6689/Illucet/releases/tag/v1.6.0) · [1.1.0 without Flow](https://github.com/Dry-Candy6689/Illucet/releases/download/v1.1.0/Illucet.ipa)
 
 Requires iOS or iPadOS 26 or later. Both IPAs are unsigned. [Signing and installation](docs/Signing.md)
 
