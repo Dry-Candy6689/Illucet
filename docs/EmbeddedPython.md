@@ -55,8 +55,8 @@ All Python C API access is isolated in `Native/PythonBridge`. The bridge:
 6. appends bundled trusted application Python, the writable update directory,
    and bundled third-party packages after the standard-library paths, in that
    precedence order;
-7. serializes requests through a mutex/condition-variable FIFO;
-8. performs cooperative cancellation through an atomic flag;
+7. schedules requests through a FIFO and allows bounded overlap only for independent public Flow reads;
+8. cancels each request cooperatively and joins any extra readers before shutdown;
 9. calls `Py_FinalizeEx` and joins the same pthread.
 
 The native module exposes only:
@@ -86,6 +86,8 @@ The build phase copies:
   excluding `tests/`, `__pycache__/`, and `.pyc` files;
 - `Vendor/PythonPackages` into the signed read-only bundle;
 - the CPython standard library into `python/`.
+
+For a release, the build removes redundant standard library caches and precompiles selected startup modules with the pinned host CPython. The filenames stored in the bytecode are relative to the app. At import, Python validates the cached bytecode against its source hash. The unsigned handoff verifies the standard library, extractor and app cache headers in both builds.
 
 At runtime the proof creates:
 

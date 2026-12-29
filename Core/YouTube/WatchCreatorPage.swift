@@ -39,6 +39,14 @@ struct WatchCreatorPage: Decodable, Sendable {
         var count: Int64?
         var url: URL? { URL(string: "https://www.youtube.com/playlist?list=\(id)") }
     }
+    /// Position in the creator's Home tab, measured in displayed videos.
+    struct ChannelShelf: Decodable, Identifiable, Sendable {
+        let title: String?
+        var after: Int
+        let channels: [WatchSearchPage.Channel]
+        var id: String { channels.first?.id ?? "" }
+    }
+
     struct Post: Decodable, Identifiable, Sendable {
         let id: String
         let text: String
@@ -76,6 +84,7 @@ struct WatchCreatorPage: Decodable, Sendable {
     var profile: Profile?
     var items: [WatchVideo] = []
     var shelves: [String: String] = [:]
+    var featuredChannels: [ChannelShelf]?
     var playlists: [Playlist]?
     var posts: [Post]?
     var about: About?
@@ -100,6 +109,18 @@ struct WatchCreatorPage: Decodable, Sendable {
               !more || [.videos, .shorts, .playlist].contains(tab) else { return false }
         if section == .videos || section == .shorts {
             guard items.allSatisfy({ $0.channelID == owner && $0.isShort == (section == .shorts) }) else { return false }
+        }
+        if let featuredChannels {
+            guard tab == .home, featuredChannels.count <= 12 else { return false }
+            var seen = Set([owner])
+            var previous = 0
+            for shelf in featuredChannels {
+                guard (previous...items.count).contains(shelf.after), (shelf.title?.utf8.count ?? 0) <= 400,
+                      !shelf.channels.isEmpty, shelf.channels.count <= 48,
+                      shelf.channels.allSatisfy({ $0.valid && seen.insert($0.id).inserted }),
+                      seen.count - 1 <= 48 else { return false }
+                previous = shelf.after
+            }
         }
         if let profile {
             guard profile.tabs.count <= 5, Set(profile.tabs).count == profile.tabs.count,

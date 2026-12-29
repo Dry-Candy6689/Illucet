@@ -48,7 +48,7 @@ struct DownloadConfigurationView: View {
                             presetSelector
                             modeOptions
                         }
-                        if !isSubtitlesOnly && !metadata.thumbnails.isEmpty {
+                        if !isSubtitlesOnly && (!metadata.thumbnails.isEmpty || model.configuration.thumbnailBehavior.embeds) {
                             if !isThumbnailOnly { MetadataSidecarOptions(configuration: $model.configuration) }
                             thumbnailOptions
                         }
@@ -163,7 +163,7 @@ struct DownloadConfigurationView: View {
         VStack(alignment: .leading, spacing: 10) {
             SiteSourceLabel(site: metadata.sourceIdentity?.site ?? .youtube)
             HStack(spacing: 13) {
-            AsyncImage(url: metadata.thumbnails.last?.url) { phase in
+            AsyncImage(url: model.fixtureMode ? nil : metadata.thumbnails.last?.url) { phase in
                 if case let .success(image) = phase {
                     image.resizable().scaledToFill()
                 } else {
@@ -252,7 +252,7 @@ struct DownloadConfigurationView: View {
             ScrollView(.horizontal, showsIndicators: false) {
                 HStack {
                     ForEach(DownloadPreset.allCases) { preset in
-                        Button(preset.rawValue) {
+                        Button(preset == .audio ? "Convert to MP3" : preset.rawValue) {
                             model.applyPreset(preset)
                         }
                         .buttonStyle(.bordered)
@@ -445,9 +445,17 @@ struct DownloadConfigurationView: View {
             }
             return nil
         }
-        return model.configuration.sourceModeAvailability(
-            in: metadata
-        ).unavailableReason
+        if let reason = model.configuration.sourceModeAvailability(in: metadata).unavailableReason {
+            return reason
+        }
+        if model.configuration.mode == .audioOnly && model.configuration.thumbnailBehavior.embeds {
+            if metadata.thumbnails.isEmpty {
+                return "Turn off cover art to continue without a thumbnail."
+            }
+            if model.configuration.selectedAudioFormatID == nil { return "Choose an audio source in Advanced." }
+            if outputPlan == nil { return OutputConversionPlanner.unsupportedAudioCover }
+        }
+        return nil
     }
 
     private var estimatedSize: String {

@@ -1,16 +1,35 @@
 import AVFoundation
 import SwiftUI
 
-/// A channel can sit above a paused movie or below the next selection. The
-/// Watch bar owns Home from either location and keeps the same mini player.
+/// Keep the same movie and its audio session while browsing a channel.
 @MainActor
 final class WatchPresentation: ObservableObject {
     @Published private(set) var channel: WatchVideo?
+    @Published private(set) var post: String?
+    @Published var linkedChannels: [WatchSearchPage.Channel] = []
     @Published var channelInFront = false
     @Published var hidesBar = false
     @Published var canMinimize = false
-    let playback = WatchPlaybackBuffer()
+    let playback: WatchPlaybackBuffer
+
+    init(playback: WatchPlaybackBuffer = WatchPlaybackBuffer()) {
+        self.playback = playback
+    }
     private var preview: (id: String, source: WatchStream, until: ContinuousClock.Instant)?
+    private weak var activeShort: YouTubePlayback?
+
+    func activateShort(_ player: YouTubePlayback) {
+        guard activeShort !== player else { return }
+        activeShort?.retireShort()
+        activeShort = player
+    }
+
+    func silenceShort() {
+        playback.cancelLanding()
+        activeShort?.retireShort()
+        activeShort = nil
+    }
+
     private weak var previewOwner: YouTubePlayback?
     private var handedOffPlayer: AVPlayer?
     private var handedOffCaptions: Bool?
@@ -52,13 +71,31 @@ final class WatchPresentation: ObservableObject {
         handedOffCaptions = nil
     }
 
-    func showChannel(_ video: WatchVideo) {
+    func showChannel(_ video: WatchVideo, post: String? = nil) {
+        linkedChannels.removeAll()
+        self.post = post
         channel = video
         channelInFront = true
     }
 
+    func followChannel(_ target: WatchSearchPage.Channel) {
+        guard channelInFront, target.valid else { return }
+        if channel?.channelID == target.id {
+            linkedChannels.removeAll()
+        } else if let index = linkedChannels.firstIndex(where: { $0.id == target.id }) {
+            linkedChannels.removeSubrange((index + 1)...)
+        } else {
+            linkedChannels.append(target)
+        }
+    }
+
+    func backFromChannel() {
+        if linkedChannels.isEmpty { leaveChannel() }
+        else { linkedChannels.removeLast() }
+    }
+
     func returnToChannel() { channelInFront = channel != nil }
-    func leaveChannel() { channel = nil; channelInFront = false }
+    func leaveChannel() { linkedChannels.removeAll(); channel = nil; post = nil; channelInFront = false }
     func clear() { leaveChannel(); clearPreview(); playback.clear(); canMinimize = false; hidesBar = false }
 }
 
@@ -69,7 +106,7 @@ struct WatchChannelButton: View {
 
     var body: some View {
         Button { navigation.showChannel(video) } label: {
-            WatchAvatar(name: video.byline, avatarID: video.avatarID, source: video.channelPicture, size: size)
+            WatchAvatar(avatarID: video.avatarID, source: video.channelPicture, channelID: video.channelID, size: size)
                 .frame(width: max(size, 44), height: max(size, 44)).contentShape(Rectangle())
         }
         .accessibilityLabel("View channel, \(video.byline)")
@@ -80,6 +117,7 @@ struct WatchChannelButton: View {
 
 struct WatchChannelView: View {
     @EnvironmentObject private var model: IllucetAppModel
+    @EnvironmentObject private var navigation: WatchPresentation
     @EnvironmentObject private var library: WatchLibrary
     @EnvironmentObject private var actions: WatchActions
     @Environment(\.colorScheme) private var scheme
@@ -87,12 +125,14 @@ struct WatchChannelView: View {
     @State var video: WatchVideo
     let play: (WatchSelection) -> Void
     let close: () -> Void
+    var openPost: String?
     @State private var section: WatchCreatorTab = .home
     @State private var order: WatchCreatorSort = .latest
     @State private var contents: WatchCreatorPage?
     @State private var profile: WatchCreatorPage.Profile?
     @State private var list: WatchCreatorPage.Playlist?
     @State private var page = 0
+    @State private var loadedRequest: String?
     @State private var loading = false
     @State private var failed = false
     @State private var attempt = 0
@@ -100,6 +140,8 @@ struct WatchChannelView: View {
     @State private var search = ""
     @State private var query = ""
     @FocusState private var focus: Bool
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @State private var backDrag: CGFloat = 0
 
     private var actualPage: Bool {
         if !model.fixtureMode { return true }
@@ -107,7 +149,8 @@ struct WatchChannelView: View {
         if WatchBrowser.liveFeed, video.id == "YE7VzlLtp-4",
            ProcessInfo.processInfo.environment["ILLUCET_CHANNEL_LIVE"] == "1" { return true }
         if ProcessInfo.processInfo.environment["ILLUCET_CHANNEL_PAGES_LIVE"] == "1",
-           video.channelID == "UCHnyfMqiRRG1u-2MsSQLbXA" { return true }
+           let owner = video.channelID,
+           ["UCHnyfMqiRRG1u-2MsSQLbXA", "UCBJycsmduvYEL83R_U4JriQ", "UCG7J20LhUeLl6y_Emi7OJrA"].contains(owner) { return true }
         #endif
         return false
     }
@@ -126,6 +169,7 @@ struct WatchChannelView: View {
     }
     private var taskID: String { "\(section.rawValue)-\(order.rawValue)-\(page)-\(attempt)-\(query)-\(list?.id ?? "")" }
     private var uploads: [WatchVideo] { contents?.items ?? [] }
+    private var featuredIDs: [String] { contents?.featuredChannels?.flatMap { $0.channels.map(\.id) } ?? [] }
 
     var body: some View {
         VStack(spacing: 0) {
@@ -150,16 +194,32 @@ struct WatchChannelView: View {
                 }
                 .scrollDismissesKeyboard(.interactively)
                 .accessibilityIdentifier("watch.channelPage")
+                .onAppear { if openPost != nil { section = .posts } }
+                .onChange(of: contents?.posts?.map(\.id)) { _, ids in
+                    if let openPost, ids?.contains(openPost) == true { proxy.scrollTo(openPost, anchor: .top) }
+                }
                 .onChange(of: section) { _, _ in proxy.scrollTo("top", anchor: .top) }
                 .onChange(of: searching) { _, _ in proxy.scrollTo("top", anchor: .top) }
             }
         }
         .background((scheme == .dark ? Color(white: 0.058) : Color.white).ignoresSafeArea())
+        .toolbar(.hidden, for: .navigationBar)
+        .navigationBarBackButtonHidden()
         .accessibilityElement(children: .contain)
+        .accessibilityAction(.escape, back)
+        .contentShape(Rectangle())
+        .gesture(WatchPageBackSwipe(translation: $backDrag, reduceMotion: reduceMotion, allowLeft: false, close: back))
+        .offset(x: reduceMotion ? 0 : backDrag)
         .onChange(of: showShorts) { _, shown in if !shown && section == .shorts { show(.videos) } }
         .task(id: taskID) { await load() }
         .task(id: (video.channelID ?? "") + (model.watchAccount.channel?.id ?? "")) {
-            if let owner = video.channelID { await actions.loadSubscription(owner, account: model.watchAccount) }
+            if let owner = video.channelID { await actions.loadSubscription(owner, model: model) }
+        }
+        .task(id: [model.watchAccount.channel?.id ?? ""] + featuredIDs) {
+            let state = library.engagement
+            guard !featuredIDs.isEmpty, state.directory == nil || state.directory?.next != nil || state.directoryNeedsRefresh
+            else { return }
+            await actions.loadSubscriptions(featuredIDs.filter { state.subscriptions[$0] == nil }, model: model)
         }
     }
 
@@ -218,8 +278,8 @@ struct WatchChannelView: View {
                     }.clipShape(.rect(cornerRadius: 10)).accessibilityHidden(true)
             }
             HStack(spacing: 13) {
-                WatchAvatar(name: title, avatarID: video.avatarID,
-                            source: WatchCreatorPage.art(video.avatarID, width: 224) ?? video.channelPicture, size: 73)
+                WatchAvatar(avatarID: video.avatarID,
+                            source: WatchCreatorPage.art(video.avatarID, width: 224) ?? video.channelPicture, channelID: video.channelID, size: 73)
                 VStack(alignment: .leading, spacing: 8) {
                     HStack(spacing: 7) {
                         Text(title).font(.title.bold()).lineLimit(2).minimumScaleFactor(0.83)
@@ -304,6 +364,7 @@ struct WatchChannelView: View {
     @ViewBuilder private func rows(_ page: WatchCreatorPage) -> some View {
         switch section {
         case .home:
+            featuredChannels(page, after: 0)
             ForEach(Array(uploads.enumerated()), id: \.element.id) { index, item in
                 if index > 0, let name = page.shelves[item.id],
                    index == 1 || page.shelves[uploads[index - 1].id] != name {
@@ -311,6 +372,7 @@ struct WatchChannelView: View {
                     Text(name).font(.title3.bold()).padding(.horizontal, 15).padding(.bottom, 12)
                 }
                 if index == 0 { featured(item) } else { videoRow(item) }
+                featuredChannels(page, after: index + 1)
             }
         case .videos, .playlist:
             ForEach(uploads) { videoRow($0) }
@@ -354,11 +416,11 @@ struct WatchChannelView: View {
     private func featured(_ item: WatchVideo) -> some View {
         VStack(spacing: 10) {
             Button { select(item) } label: {
-                WatchHistoryPoster(video: item, fixture: !actualPage, seconds: library.record(item.id)?.seconds)
+                WatchHistoryPoster(video: item, fixture: !actualPage, seconds: library.playbackRecord(item.id)?.seconds)
                     .contentShape(Rectangle())
             }.accessibilityLabel(item.title).accessibilityIdentifier("watch.featured.\(item.id)")
             HStack(alignment: .top, spacing: 11) {
-                WatchAvatar(name: title, avatarID: video.avatarID, source: video.channelPicture, size: 37)
+                WatchAvatar(avatarID: video.avatarID, source: video.channelPicture, channelID: video.channelID, size: 37)
                 Button { select(item) } label: {
                     VStack(alignment: .leading, spacing: 5) {
                         Text(item.title).font(.body.weight(.semibold)).lineLimit(2)
@@ -374,7 +436,7 @@ struct WatchChannelView: View {
         HStack(alignment: .top, spacing: 0) {
             Button { select(item) } label: {
                 HStack(alignment: .top, spacing: 12) {
-                    WatchHistoryPoster(video: item, fixture: !actualPage, seconds: library.record(item.id)?.seconds)
+                    WatchHistoryPoster(video: item, fixture: !actualPage, seconds: library.playbackRecord(item.id)?.seconds)
                         .containerRelativeFrame(.horizontal) { width, _ in min(242, width * 0.425) }
                     VStack(alignment: .leading, spacing: 6) {
                         Text(item.title).font(.body.weight(.medium)).lineLimit(3)
@@ -443,6 +505,45 @@ struct WatchChannelView: View {
         }.buttonStyle(.plain).padding(.leading, 16).padding(.top, 8).padding(.bottom, 14)
     }
 
+    @ViewBuilder private func featuredChannels(_ page: WatchCreatorPage, after index: Int) -> some View {
+        ForEach((page.featuredChannels ?? []).filter { $0.after == index }) { shelf in
+            Divider().padding(.vertical, 14)
+            Text(shelf.title ?? "Featured channels")
+                .font(.title3.bold()).padding(.horizontal, 16).padding(.bottom, 8)
+                .accessibilityAddTraits(.isHeader)
+            ForEach(shelf.channels) { channel in
+                featuredChannel(channel)
+            }
+        }
+    }
+
+    private func featuredChannel(_ channel: WatchSearchPage.Channel) -> some View {
+        HStack(spacing: 10) {
+            Button { navigation.followChannel(channel) } label: {
+                HStack(spacing: 12) {
+                    WatchAvatar(avatarID: channel.avatarID, channelID: channel.id, size: 60)
+                    VStack(alignment: .leading, spacing: 3) {
+                        Text(channel.name).font(.body.weight(.medium)).lineLimit(2)
+                        if let handle = channel.handle {
+                            Text(handle).font(.subheadline).foregroundStyle(.secondary).lineLimit(1)
+                        }
+                        if let count = channel.followers {
+                            let value = count.formatted(.number.notation(.compactName).precision(.fractionLength(0...2)))
+                            Text(count == 1 ? "1 subscriber" : "\(value) subscribers")
+                                .font(.subheadline).foregroundStyle(.secondary).lineLimit(1).minimumScaleFactor(0.82)
+                        }
+                    }
+                    Spacer(minLength: 0)
+                }.contentShape(Rectangle())
+            }
+            .buttonStyle(.plain).multilineTextAlignment(.leading)
+            .accessibilityIdentifier("watch.featuredChannel.\(channel.id)")
+            WatchSubscribeButton(video: channel.destination, identifier: "watch.featuredSubscribe.\(channel.id)")
+                .fixedSize()
+        }
+        .padding(.horizontal, 16).padding(.vertical, 12)
+    }
+
     @ViewBuilder private var footer: some View {
         if loading {
             ProgressView().frame(maxWidth: .infinity, minHeight: 70)
@@ -454,7 +555,8 @@ struct WatchChannelView: View {
             if data.more {
                 Button("Show more") { page += 1 }.frame(maxWidth: .infinity, minHeight: 44)
                     .accessibilityIdentifier("watch.channelNext")
-            } else if uploads.isEmpty && section != .about && (data.posts ?? []).isEmpty && (data.playlists ?? []).isEmpty {
+            } else if uploads.isEmpty && section != .about && (data.posts ?? []).isEmpty &&
+                        (data.playlists ?? []).isEmpty && (data.featuredChannels ?? []).isEmpty {
                 Text(searching ? "No matching videos" : "Nothing public here yet")
                     .foregroundStyle(.secondary).frame(maxWidth: .infinity, minHeight: 80)
             }
@@ -501,6 +603,8 @@ struct WatchChannelView: View {
 
     private func load() async {
         let request = taskID
+        // Returning from a linked creator should not refresh and move the original shelf.
+        if loadedRequest == request, contents != nil { return }
         failed = false
         loading = true
         defer { if request == taskID && !Task.isCancelled { loading = false } }
@@ -509,7 +613,17 @@ struct WatchChannelView: View {
             profile = .init(name: video.creator, handle: video.handle, description: "Offline channel preview.",
                             tabs: [.home, .videos, .shorts])
             let item = video.identifiedShort == (section == .shorts) || section == .home
-            contents = .init(channel: video.channelID ?? "", tab: section, sort: order, items: item && video.valid ? [video] : [])
+            let items = item && video.valid ? [video] : []
+            var data = WatchCreatorPage(channel: video.channelID ?? "", tab: section, sort: order, items: items)
+            if section == .home, video.id == "YE7VzlLtp-4", ProcessInfo.processInfo.arguments.contains("--ui-featured-channels") {
+                data.featuredChannels = [.init(title: "From the studio", after: items.count, channels: [
+                    .init(id: "UC" + String(repeating: "A", count: 22), name: "Studio Films",
+                          handle: "@StudioFilms", followers: 1_310_000),
+                    .init(id: "UC" + String(repeating: "B", count: 22), name: "Behind the scenes")
+                ])]
+            }
+            contents = data
+            loadedRequest = request
             #endif
             return
         }
@@ -529,7 +643,9 @@ struct WatchChannelView: View {
             } else {
                 do {
                     data = try await model.runtime.watchChannel(owner, tab: section, order: order, page: page, list: list?.id)
-                    if section == .home && data.items.isEmpty { throw YouTubeError.unavailable }
+                    if section == .home && data.items.isEmpty && (data.featuredChannels ?? []).isEmpty {
+                        throw YouTubeError.unavailable
+                    }
                 } catch where section == .home && !Task.isCancelled {
                     data = try await model.runtime.watchChannel(owner, tab: .videos)
                 }
@@ -550,8 +666,17 @@ struct WatchChannelView: View {
                 return result
             }
             data.items = WatchVideo.unique((page == 0 ? [] : uploads) + fresh, showShorts: showShorts)
+            if let groups = data.featuredChannels, data.items.count != fresh.count {
+                let visible = Set(data.items.map(\.id))
+                data.featuredChannels = groups.map { group in
+                    var adjusted = group
+                    adjusted.after = fresh.prefix(group.after).filter { visible.contains($0.id) }.count
+                    return adjusted
+                }
+            }
             if section == .home || (page > 0 && data.items.count == uploads.count) { data.more = false }
             contents = data
+            loadedRequest = request
         } catch {
             if request == taskID && !Task.isCancelled { failed = true }
         }

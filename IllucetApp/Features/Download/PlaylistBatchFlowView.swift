@@ -493,9 +493,14 @@ struct PlaylistBatchFlowView: View {
                     fallback: .none
                 )
             ) {
-                ForEach(ThumbnailBehavior.allCases) {
-                    Text($0.rawValue).tag($0)
+                ForEach(OutputCapabilityMatrix.enabledThumbnailBehaviors(for: draft.configuration)) {
+                    Text($0.displayName).tag($0)
                 }
+            }
+            if draft.configuration.mode == .audioOnly && draft.configuration.thumbnailBehavior.embeds {
+                Toggle("Crop cover art to square", isOn: draftBinding(
+                    \.configuration.cropArtworkSquare, fallback: true
+                ))
             }
         }
         .illucetCard()

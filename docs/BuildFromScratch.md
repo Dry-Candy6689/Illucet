@@ -35,6 +35,8 @@ The scripts verify pinned archives and FFmpeg's detached signature. Python uses 
 
 The app uses a trimmed Python standard library: CPython's upstream test suites, their sample keys and the unused ensurepip bundle are excluded. Illucet's own tests remain in the source tree. The native packaging patch changes signing/file attributes only; the source patch and dependency pins are tracked.
 
+The unsigned handoff compiles selected startup modules with the same pinned CPython version as the app. It builds and removes a temporary host interpreter, or you can reuse a matching interpreter from the iOS runtime build by exporting its path as `ILLUCET_STARTUP_PYTHON`. For an ordinary Xcode build, leave this setting empty for a smaller source-only build.
+
 ## Verify and package
 
 ```sh
@@ -43,7 +45,7 @@ DEVELOPER_DIR=/Applications/Xcode.app/Contents/Developer ILLUCET_SIMULATOR_ID=<u
 Scripts/build-unsigned-handoff.sh /private/tmp/IllucetRelease
 ```
 
-Discover simulator IDs with `xcrun simctl list devices available`. The handoff contains an unsigned device IPA, a simulator app, checksums, notices, signing help and local logs. Xcode ad-hoc signs the simulator app so Keychain works on launch. The script checks its simulated entitlements and scans both packages. Public release assets include the IPA, notices, source inputs, checksums and the SideStore and AltStore Classic source.
+Discover simulator IDs with `xcrun simctl list devices available`. The handoff contains an unsigned device IPA, a simulator app, checksums, notices, signing help and local logs. Xcode uses ad hoc signing and a neutral App ID prefix for the simulator so Keychain works without embedding your team ID. The script checks its simulated entitlements and scans both packages. Public release assets include the IPA, notices, source inputs, checksums and the SideStore and AltStore Classic source.
 
 See [Development](Development.md) for UI, live-download and Release guard invocations, and [Licenses](Licenses.md) for rebuilding linked components. Native media bytes can vary by toolchain; verify actual properties and record new checksums.
 

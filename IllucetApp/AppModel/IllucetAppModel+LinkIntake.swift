@@ -26,7 +26,7 @@ struct ClipboardAccess {
 extension IllucetAppModel {
     var presentsPastePermissionTip: Bool {
         pendingPastePermissionTip && selectedTab == .download && canAcceptClipboardLink
-            && !presentsOnboarding && alert == nil
+            && alert == nil
     }
 
     func editURLField(_ value: String) {
@@ -61,15 +61,15 @@ extension IllucetAppModel {
     }
 
     var canAcceptClipboardLink: Bool {
-        !presentsBulkImport && !startupState.blocksInteraction && canPresentShortcutOptions
-            && !replaysPipGuide && pipGuideStep == nil && pendingSharedLink == nil
+        !startupState.blocksInteraction && canPresentShortcutOptions
+            && pendingSharedLink == nil
             && shortcutHandoff == nil && !isStartingDownload && !isStartingQuickStart
             && !quickStartInputRecovery.offersClipboardContinuation
     }
 
     func checkClipboardOnActivation(changeCount: Int? = nil, access: ClipboardAccess? = nil) async {
         let preferences = settings.clipboard ?? ClipboardPreferences()
-        guard preferences.checksAutomatically, canAcceptClipboardLink,
+        guard selectedTab != .watch, preferences.checksAutomatically, canAcceptClipboardLink,
               preferences.permitsApplyingLink(to: URLText) else { return }
         let clipboard = access ?? (fixtureMode ? ClipboardAccess(
             changeCount: { changeCount ?? 0 },
@@ -86,8 +86,8 @@ extension IllucetAppModel {
         clipboardSuggestion = nil
         let containsURL = try? await clipboard.containsURL()
         func stillCurrent() -> Bool {
-            !Task.isCancelled && clipboard.isActive() && clipboard.changeCount() == change
-                && lastAutomaticClipboardChange == change && clipboardDraftRevision == draftRevision
+            !Task.isCancelled && selectedTab != .watch && clipboardDraftRevision == draftRevision
+                && lastAutomaticClipboardChange == change && clipboard.isActive() && clipboard.changeCount() == change
                 && settings.clipboard == preferences && canAcceptClipboardLink
         }
         guard stillCurrent() else {
@@ -142,7 +142,7 @@ extension IllucetAppModel {
             openSharedBatch(batch)
             return
         }
-        guard !startupState.blocksInteraction, !presentsOnboarding, !isAnalyzing,
+        guard !startupState.blocksInteraction, !isAnalyzing,
               pendingSharedLink == nil, !presentsMetadata, !presentsConfiguration,
               !presentsPlaylistBatch, !presentsConfirmation, !presentsQuickStartConfirmation,
               let first = sharedLinkInbox.first(where: { $0.presentedAt == nil && $0.isShortcutRequest != true }),

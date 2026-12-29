@@ -120,12 +120,14 @@ final class UsabilityCleanupUITests: XCTestCase {
     func testTabBarShortHoldAndImmediateDragRemainResponsive() {
         let app = launch(["--ui-light-appearance"])
         let settings = app.buttons["navigation.settings"]
-        let upload = app.buttons["navigation.upload"]
+        let flow = app.buttons["navigation.watch"]
         // Start moving while the acquisition animation is still in flight.
         settings.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5))
-            .press(forDuration: 0.06, thenDragTo: upload.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)),
+            .press(forDuration: 0.06, thenDragTo: flow.coordinate(withNormalizedOffset: CGVector(dx: 0.82, dy: 0.5)),
                    withVelocity: .fast, thenHoldForDuration: 0.15)
-        XCTAssertTrue(upload.isSelected)
+        XCTAssertTrue(app.buttons["watch.navigation.home"].waitForExistence(timeout: 4))
+        app.buttons["watch.navigation.exit"].tap()
+        XCTAssertTrue(settings.waitForExistence(timeout: 4))
         settings.tap()
         XCTAssertTrue(settings.isSelected)
         capture("Short acquisition followed by immediate drag and tap", app)
@@ -339,28 +341,33 @@ final class UsabilityCleanupUITests: XCTestCase {
         app.buttons["Off"].tap()
     }
 
-    func testManualClipboardPreviewStaysInSettings() {
-        let app = launch(["--ui-light-appearance"])
-        selectWorkspaceTab("Settings", in: app)
-        tap(app.buttons["App opening & clipboard"], in: app)
-        tap(app.buttons["clipboard.check"], in: app)
-        XCTAssertTrue(app.staticTexts["Supported link found"].waitForExistence(timeout: 4))
-        XCTAssertTrue(app.navigationBars["App opening & clipboard"].exists)
-        capture("Clipboard preview stays in Settings", app)
-        tap(app.buttons["clipboard.open"], in: app)
-        XCTAssertTrue(app.buttons["download.analyze"].waitForExistence(timeout: 4))
+    func testFlowDefersEnabledClipboardFillUntilExit() {
+        let app = launch(["--ui-empty-state", "--ui-flow-autopaste", "--ui-light-appearance"])
+        XCTAssertTrue(app.buttons["watch.navigation.home"].waitForExistence(timeout: 6))
+        XCTAssertFalse(app.buttons["download.clear"].exists)
+        app.buttons["watch.navigation.exit"].tap()
+        XCTAssertTrue(app.buttons["download.clear"].waitForExistence(timeout: 5))
+        let field = app.descendants(matching: .any)["download.urlField"]
+        XCTAssertTrue((field.value as? String)?.contains("dQw4w9WgXcQ") == true)
         XCTAssertFalse(app.otherElements["metadata.sheet"].exists)
     }
 
-    func testManualClipboardReportsEmptyAndUnsupported() {
-        for (kind, result) in [("empty", "clipboard.empty"), ("unsupported", "clipboard.unsupported")] {
-            let app = launch(["--ui-clipboard=\(kind)", "--ui-dark-appearance"])
-            selectWorkspaceTab("Settings", in: app)
-            tap(app.buttons["App opening & clipboard"], in: app)
-            tap(app.buttons["clipboard.check"], in: app)
-            XCTAssertTrue(app.staticTexts[result].waitForExistence(timeout: 4))
-            XCTAssertFalse(app.buttons["clipboard.open"].exists)
-            capture("Clipboard \(kind) feedback", app)
+    func testFlowExitIgnoresDisabledEmptyAndUnsupportedClipboard() {
+        for kind in ["disabled", "empty", "unsupported"] {
+            let enabled = kind != "disabled"
+            let app = launch(["--ui-empty-state", "--ui-dark-appearance", "--ui-clipboard=\(kind)",
+                              enabled ? "--ui-flow-autopaste" : "--ui-tab=watch"])
+            let exit = app.buttons["watch.navigation.exit"]
+            XCTAssertTrue(exit.waitForExistence(timeout: 6))
+            exit.tap()
+            let paste = app.buttons["download.paste"]
+            XCTAssertTrue(paste.waitForExistence(timeout: 5))
+            XCTAssertFalse(app.buttons["download.clear"].exists)
+            XCTAssertFalse(app.otherElements["metadata.sheet"].exists)
+            if !enabled {
+                paste.tap()
+                XCTAssertTrue(app.buttons["download.clear"].waitForExistence(timeout: 4))
+            }
             app.terminate()
         }
     }
@@ -628,14 +635,17 @@ final class UsabilityCleanupUITests: XCTestCase {
     func testHighlightTraversesAndReversesAcrossAllTabs() {
         let app = launch(["--ui-dark-appearance"])
         let download = app.buttons["navigation.download"]
-        let upload = app.buttons["navigation.upload"]
+        let flow = app.buttons["navigation.watch"]
         let history = app.buttons["navigation.history"]
         XCTAssertTrue(download.waitForExistence(timeout: 4))
         let initial = download.frame
         XCTAssertEqual(initial.midX, app.frame.midX, accuracy: 1)
-        XCTAssertGreaterThan(initial.width, upload.frame.width)
-        XCTAssertEqual(history.frame.width, upload.frame.width, accuracy: 1)
-        for tab in ["Settings", "Watch", "Upload", "Download", "History", "Settings", "Upload", "Download"] {
+        XCTAssertFalse(app.buttons["navigation.upload"].exists)
+        XCTAssertGreaterThan(initial.width, history.frame.width)
+        XCTAssertGreaterThan(flow.frame.width, initial.width)
+        XCTAssertEqual(history.frame.width, app.buttons["navigation.settings"].frame.width, accuracy: 1)
+        capture("Expanded Flow launcher", app)
+        for tab in ["Settings", "Watch", "Download", "History", "Settings", "Watch", "Download"] {
             selectWorkspaceTab(tab, in: app)
             if tab == "Watch" {
                 XCTAssertTrue(app.buttons["watch.navigation.home"].isSelected)
@@ -657,7 +667,7 @@ final class UsabilityCleanupUITests: XCTestCase {
     func testDownloadTabAcceptsAScrubAcrossItsWiderEdgesInDarkMode() {
         let app = launch(["--ui-dark-appearance", "--ui-empty-state"])
         let download = app.buttons["navigation.download"]
-        for (name, edge) in [("upload", 0.1), ("history", 0.9)] {
+        for (name, edge) in [("settings", 0.1), ("history", 0.9)] {
             let side = app.buttons["navigation." + name]
             side.tap()
             XCTAssertTrue(side.isSelected)
@@ -677,7 +687,7 @@ final class UsabilityCleanupUITests: XCTestCase {
     private func checkTabBarScrubbing(_ arguments: [String]) {
         let app = launch(arguments)
         for (source, target) in [("Download", "Settings"), ("Settings", "Watch"),
-                                 ("Download", "Upload"), ("Upload", "History"), ("History", "Download")] {
+                                 ("Download", "History"), ("History", "Download")] {
             let start = app.buttons["navigation." + source.lowercased()]
             let end = app.buttons["navigation." + target.lowercased()]
             XCTAssertTrue(start.isSelected)
@@ -720,7 +730,7 @@ final class UsabilityCleanupUITests: XCTestCase {
     func testDarkLargeTextTabsRemainAccessible() {
         let app = launch(["--ui-dark-appearance", "-UIPreferredContentSizeCategoryName",
             "UICTContentSizeCategoryAccessibilityLarge"])
-        for tab in ["Watch", "Upload", "Queue", "History", "Settings", "Download"] {
+        for tab in ["Watch", "Queue", "History", "Settings", "Download"] {
             selectWorkspaceTab(tab, in: app)
             if tab == "Watch" { app.buttons["watch.navigation.exit"].tap() }
         }

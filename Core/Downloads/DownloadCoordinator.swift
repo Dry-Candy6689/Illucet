@@ -3,7 +3,6 @@ import Foundation
 enum DownloadCoordinatorEvent: Sendable {
     case upsertJob(DownloadJob)
     case addHistory(HistoryRecord)
-    case foregroundCompletion(jobID: UUID, at: Date)
     case removeJob(UUID)
     case requestDuplicate(DuplicateConflict)
     case requestNetworkAccess(NetworkAccessRequest)
@@ -355,9 +354,20 @@ actor DownloadCoordinator {
         playlistItemID: String? = nil,
         batchMembership: BatchJobMembership? = nil,
         admissionID: UUID? = nil,
+        flowDownloadID: UUID? = nil,
         transferLimitOverride: Bool = false
     ) throws -> DownloadJob {
         try Task.checkCancellation()
+        if let flowDownloadID {
+            guard admissionID == nil, batchMembership == nil, playlistItemID == nil,
+                  jobs[flowDownloadID] == nil, configuration.destination == .appDocuments,
+                  YouTubeIdentity.watchURL(metadata.videoID) == metadata.canonicalURL,
+                  !jobs.values.contains(where: {
+                      $0.isFlowDownload && !$0.state.isTerminal && $0.videoID == metadata.videoID
+                  }) else {
+                throw IllucetError.internalFailure("This video can’t be added to Flow Downloads again.")
+            }
+        }
         if let admissionID, let existing = jobs[admissionID] {
             guard existing.sourceURL == metadata.canonicalURL else {
                 throw IllucetError.internalFailure("This shared-link request belongs to a different video.")
@@ -400,7 +410,7 @@ actor DownloadCoordinator {
         }.first?.url
         let highestPriority = jobs.values.map(\.priority).max() ?? 0
         var job = DownloadJob(
-            id: admissionID ?? UUID(),
+            id: flowDownloadID ?? admissionID ?? UUID(),
             sourceURL: metadata.canonicalURL,
             videoID: metadata.videoID,
             title: metadata.title,
@@ -423,6 +433,7 @@ actor DownloadCoordinator {
             extractorVersion: extractorVersion,
             playlistItemID: playlistItemID ?? batchMembership?.entryID
         )
+        job.fromFlow = flowDownloadID == nil ? nil : true
         job.batchMembership = batchMembership
         job.transferLimitOverride = transferLimitOverride ? true : nil
         if selected.sponsorBlock.lookupUnavailable {
@@ -632,6 +643,22 @@ actor DownloadCoordinator {
         guard let job = jobs[id], !job.state.isTerminal else { throw CancellationError() }
     }
 
+    /// Wait for the writer to stop before discarding a Flow job. A committed
+    /// file or unresolved publication always retains its ownership record.
+    func discardFlowTransfer(_ id: UUID) async -> Bool {
+        guard let job = jobs[id], job.isFlowDownload, job.state != .completed else { return false }
+        let writer = runningTasks[id]
+        if !job.state.isTerminal { await cancel(id) }
+        await writer?.value
+        guard let current = jobs[id], current.state == .cancelled || current.state == .failed,
+              current.pipelineCheckpoint?.publicationPlan == nil,
+              transferRecoveries[id] == nil, runningTasks[id] == nil else { return false }
+        cleanupFailedWorkIfConfigured(jobID: id, discardFlowPartial: true)
+        guard !fileManager.fileExists(atPath: temporaryRoot(for: id).path) else { return false }
+        removeTerminalJobs([id])
+        return true
+    }
+
     func cancel(_ id: UUID) async {
         if var job = jobs[id], !job.state.isTerminal {
         job.state = .cancelled
@@ -824,28 +851,29 @@ actor DownloadCoordinator {
         }
     }
 
-    func pauseAll() async {
+    func pauseAll(includingFlow: Bool = true) async {
         // Claim every current eligible job before the first suspension point.
-        let claims = Array(jobs.keys).compactMap { id in claimPause(id).map { (id, $0) } }
+        let ids = jobs.values.filter { includingFlow || !$0.isFlowDownload }.map(\.id)
+        let claims = ids.compactMap { id in claimPause(id).map { (id, $0) } }
         for (id, claim) in claims { await performPause(id, claim: claim) }
     }
 
-    func resumeAll() async {
-        let ids = jobs.values.filter { $0.state == .paused }.map(\.id)
+    func resumeAll(includingFlow: Bool = true) async {
+        let ids = jobs.values.filter { $0.state == .paused && (includingFlow || !$0.isFlowDownload) }.map(\.id)
         await withTaskGroup(of: Void.self) { group in
             for id in ids { group.addTask { await self.resume(id) } }
         }
     }
 
-    func cancelAll() async {
-        for job in jobs.values where !job.state.isTerminal {
+    func cancelAll(includingFlow: Bool = true) async {
+        for job in jobs.values where !job.state.isTerminal && (includingFlow || !job.isFlowDownload) {
             await cancel(job.id)
         }
     }
 
-    func clearCompleted() {
-        for job in jobs.values where job.state == .completed
-            || job.state == .cancelled {
+    func clearCompleted(includingFlow: Bool = true) {
+        for job in jobs.values where (job.state == .completed || job.state == .cancelled)
+            && (includingFlow || !job.isFlowDownload) {
             guard transferRecoveries[job.id] == nil else { continue }
             try? (downloader as? any FragmentCheckpointManaging)?
                 .discardFragmentCheckpoints(jobID: job.id, formatID: nil)
@@ -2351,14 +2379,15 @@ actor DownloadCoordinator {
         }
     }
 
-    private func cleanupFailedWorkIfConfigured(jobID: UUID, preserveFragments: Bool = false) {
+    private func cleanupFailedWorkIfConfigured(jobID: UUID, preserveFragments: Bool = false, discardFlowPartial: Bool = false) {
         guard transferRecoveries[jobID] == nil else { return }
         if jobs[jobID]?.state == .cancelled {
             try? (downloader as? any FragmentCheckpointManaging)?
                 .discardFragmentCheckpoints(jobID: jobID, formatID: nil)
         }
+        let discard = jobs[jobID]?.isFlowDownload == true && (discardFlowPartial || jobs[jobID]?.state == .cancelled)
         guard jobs[jobID]?.pipelineCheckpoint?.publicationPlan == nil,
-              !settings.keepTemporaryFilesAfterFailure else { return }
+              discard || !settings.keepTemporaryFilesAfterFailure else { return }
         if !preserveFragments {
             try? (downloader as? any FragmentCheckpointManaging)?
                 .discardFragmentCheckpoints(jobID: jobID, formatID: nil)

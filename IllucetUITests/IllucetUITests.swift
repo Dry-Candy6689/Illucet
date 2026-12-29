@@ -23,6 +23,9 @@ final class IllucetUITests: XCTestCase {
             let app = launchApp(arguments: ["--ui-polish-reset", appearance, "--ui-screen=queue-badge-" + state])
             let queue = app.buttons["navigation.download"]
             if queue.exists { XCTAssertEqual(queue.value as? String, value) }
+            let toolbar = app.buttons["navigation.queue"]
+            XCTAssertTrue(toolbar.waitForExistence(timeout: 4))
+            XCTAssertEqual(toolbar.value as? String, value)
             keepScreenshot(app, name: "Queue badge \(state) \(dark ? "dark" : "light")")
             selectWorkspaceTab("Queue", in: app)
             XCTAssertTrue(app.navigationBars["Queue"].waitForExistence(timeout: 3))
@@ -35,15 +38,13 @@ final class IllucetUITests: XCTestCase {
         }
     }
 
-    func testFirstRunOnboardingExplainsCoreExperienceAndCanSkipNotifications() {
+    func testFirstRunOpensDirectlyWithoutATour() {
         let app = XCUIApplication()
-        app.launchArguments = ["--ui-testing", "--ui-screen=onboarding", "--pip-fast-text"]
+        app.launchArguments = ["--ui-testing", "--ui-screen=onboarding"]
         app.launch()
-        XCTAssertTrue(app.buttons["pip.skip"].waitForExistence(timeout: 10))
-        XCTAssertTrue(app.staticTexts["pip.dialogue"].label.contains("Welcome to Illucet"))
-        app.buttons["pip.skip"].tap()
-        XCTAssertTrue(app.buttons["pip.skip"].waitForNonExistence(timeout: 4))
-        XCTAssertTrue(waitForWorkspaceShell(app, timeout: 4))
+        XCTAssertTrue(waitForWorkspaceShell(app, timeout: 10))
+        XCTAssertFalse(app.buttons["pip.skip"].exists)
+        XCTAssertFalse(app.staticTexts["pip.dialogue"].exists)
     }
 
     func testQueueAndHistoryEmptyActionsReachRealDownloadControls() {
@@ -136,14 +137,14 @@ final class IllucetUITests: XCTestCase {
     }
 
     func testDownloadOptionsShowOnlyEffectiveArtworkCropControls() {
-        let app = launchApp(arguments: ["--ui-screen=configuration"])
+        let app = launchApp(arguments: ["--ui-polish-reset", "--ui-screen=configuration"])
         XCTAssertTrue(
             app.otherElements["configuration.sheet"].waitForExistence(
                 timeout: 4
             )
         )
 
-        let crop = app.switches["Crop square for audio artwork"]
+        let crop = app.switches["configuration.thumbnail.square"]
         XCTAssertFalse(crop.exists)
 
         app.buttons["configuration.output"].tap()
@@ -152,7 +153,18 @@ final class IllucetUITests: XCTestCase {
 
         app.buttons["configuration.output"].tap()
         app.buttons["configuration.mode.Audio Only"].tap()
-        app.buttons["configuration.advanced"].tap()
+        // The sheet footer can cover the Advanced row on a compact phone.
+        // A full swipe here can also carry the row above the viewport.
+        let advanced = app.buttons["configuration.advanced"]
+        for _ in 0..<3 where !advanced.isHittable || advanced.frame.maxY > app.frame.height * 0.75 {
+            app.coordinate(withNormalizedOffset: CGVector(dx: 0.50, dy: 0.69))
+                .press(forDuration: 0.05, thenDragTo:
+                    app.coordinate(withNormalizedOffset: CGVector(dx: 0.50, dy: 0.46)),
+                    withVelocity: .slow, thenHoldForDuration: 0.12)
+        }
+        XCTAssertTrue(advanced.isHittable)
+        advanced.tap()
+        XCTAssertEqual(advanced.value as? String, "Expanded")
         let outputFormat = app.buttons.matching(
             NSPredicate(format: "label BEGINSWITH %@", "Audio encoding")
         ).firstMatch
@@ -164,24 +176,17 @@ final class IllucetUITests: XCTestCase {
         XCTAssertTrue(app.buttons["MP3"].waitForExistence(timeout: 2))
         app.buttons["MP3"].tap()
 
-        let behavior = app.buttons.matching(
-            NSPredicate(format: "label BEGINSWITH %@", "Behavior")
-        ).firstMatch
-        for _ in 0..<8 where !behavior.isHittable {
-            app.swipeUp()
-        }
-        XCTAssertTrue(behavior.waitForExistence(timeout: 3))
+        let behavior = app.buttons["configuration.thumbnail.behavior"]
+        for _ in 0..<8 where !behavior.isHittable { app.swipeUp() }
+        XCTAssertTrue(behavior.isHittable)
+        behavior.tap()
+        app.buttons["Save separate image"].tap()
         XCTAssertFalse(crop.exists)
 
         behavior.tap()
-        let embed = app.buttons["Embed when supported"].firstMatch
-        XCTAssertTrue(
-            embed.waitForExistence(timeout: 2)
-        )
-        embed.coordinate(
-            withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)
-        ).tap()
+        app.buttons["Embed as cover art"].tap()
         XCTAssertTrue(crop.waitForExistence(timeout: 3))
+        XCTAssertEqual(crop.label, "Crop cover art to square")
     }
 
     func testEmptyQuickStartRecoveryContinuesRetainedPresetManuallyAndFromClipboard() {
@@ -406,6 +411,11 @@ final class IllucetUITests: XCTestCase {
             "download.quick.D1000000-0000-0000-0000-000000000005"
         ]
         XCTAssertTrue(audioPreset.waitForExistence(timeout: 3))
+        let bar = app.otherElements["navigation.floatingBar"]
+        if bar.exists && audioPreset.frame.maxY >= bar.frame.minY {
+            app.swipeUp()
+            XCTAssertLessThan(audioPreset.frame.maxY, bar.frame.minY)
+        }
         audioPreset.tap()
 
         XCTAssertTrue(
@@ -416,7 +426,13 @@ final class IllucetUITests: XCTestCase {
         XCTAssertTrue(app.staticTexts["Audio Only"].exists)
         XCTAssertFalse(app.staticTexts["MP3 Audio"].exists)
         XCTAssertFalse(app.otherElements["configuration.sheet"].exists)
-        app.buttons["quick.confirm.download"].tap()
+        let download = app.buttons["quick.confirm.download"]
+        XCTAssertTrue(download.isHittable)
+        XCTAssertTrue(app.buttons["quick.confirm.edit"].isHittable)
+        XCTAssertTrue(app.staticTexts["Cover art"].exists)
+        XCTAssertTrue(app.staticTexts.matching(NSPredicate(format: "label BEGINSWITH 'Original'")).firstMatch.exists)
+        keepScreenshot(app, name: "Best audio confirmation")
+        download.tap()
 
         XCTAssertTrue(
             app.navigationBars["Queue"].waitForExistence(timeout: 5)
@@ -454,12 +470,7 @@ final class IllucetUITests: XCTestCase {
         )
         XCTAssertTrue(app.staticTexts["Audio codec"].exists)
         let savePreset = app.buttons["quick.editor.save"]
-        for _ in 0..<8 where !savePreset.isHittable || savePreset.frame.maxY > app.windows.firstMatch.frame.maxY - 120 {
-            app.swipeUp()
-        }
-        XCTAssertTrue(savePreset.waitForExistence(timeout: 3))
-        let floatingBar = app.otherElements["navigation.floatingBar"]
-        if floatingBar.exists { XCTAssertLessThan(savePreset.frame.maxY, floatingBar.frame.minY) }
+        revealPresetControl(savePreset, in: app)
         savePreset.tap()
         XCTAssertTrue(
             app.navigationBars["Home Quick Start"]
@@ -947,10 +958,7 @@ final class IllucetUITests: XCTestCase {
             app.navigationBars["Edit preset"].waitForExistence(timeout: 4)
         )
         let presetEnabled = app.switches["sponsorblock.enabled"]
-        for _ in 0..<8 where !presetEnabled.isHittable {
-            app.swipeUp()
-        }
-        XCTAssertTrue(presetEnabled.waitForExistence(timeout: 3))
+        revealPresetControl(presetEnabled, in: app)
         setSwitch(presetEnabled, to: true)
         let presetSponsor = app.buttons["sponsorblock.category.sponsor.action"]
         for _ in 0..<4 where !presetSponsor.isHittable { app.swipeUp() }
@@ -964,6 +972,18 @@ final class IllucetUITests: XCTestCase {
         XCTAssertTrue(
             activePolicyWarning.waitForExistence(timeout: 3)
         )
+    }
+
+    private func revealPresetControl(_ element: XCUIElement, in app: XCUIApplication) {
+        // A form row can report a hit point in the sliver below the floating
+        // bar while the switch itself is off screen. Check the entire row.
+        let bar = app.otherElements["navigation.floatingBar"]
+        let bottom = bar.exists ? bar.frame.minY : app.windows.firstMatch.frame.maxY
+        for _ in 0..<5 where !element.isHittable || element.frame.maxY > bottom {
+            app.swipeUp()
+        }
+        XCTAssertTrue(element.isHittable)
+        XCTAssertLessThanOrEqual(element.frame.maxY, bottom)
     }
 
     private func setSwitch(_ element: XCUIElement, to isOn: Bool) {
@@ -1203,6 +1223,32 @@ final class IllucetUITests: XCTestCase {
         )
         videoOnly.tap()
         XCTAssertTrue(review.isEnabled)
+    }
+
+    func testAudioOnlyOffersEmbeddedCoverWithoutAnExtraFile() {
+        let app = launchApp(arguments: ["--ui-polish-reset", "--ui-screen=configuration"])
+        let output = app.buttons["configuration.output"]
+        XCTAssertTrue(output.waitForExistence(timeout: 5))
+        output.tap()
+        app.buttons["configuration.mode.Audio Only"].tap()
+        let picker = app.buttons["configuration.thumbnail.behavior"]
+        let square = app.switches["configuration.thumbnail.square"]
+        for _ in 0..<4 where !square.isHittable { app.swipeUp() }
+        XCTAssertTrue(square.isHittable)
+        XCTAssertEqual(square.value as? String, "1")
+        XCTAssertTrue(picker.label.contains("Embed as cover art"))
+        XCTAssertFalse(app.staticTexts["Image format"].exists)
+        keepScreenshot(app, name: "Original audio with embedded square cover")
+        square.tap()
+        picker.tap()
+        app.buttons["Save separate image"].tap()
+        XCTAssertFalse(square.exists)
+        XCTAssertTrue(app.staticTexts["Image format"].exists)
+        picker.tap()
+        keepScreenshot(app, name: "Audio cover and separate image choices")
+        app.buttons["Embed as cover art"].tap()
+        XCTAssertEqual(square.value as? String, "0")
+        XCTAssertFalse(app.staticTexts["Image format"].exists)
     }
 
     func testThumbnailOnlyConfigurationHidesMediaControls() {

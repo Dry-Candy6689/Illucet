@@ -2,6 +2,7 @@ import Foundation
 
 actor RuntimeEnvironment {
     let accounts: AccountStore
+    let watchRequests = WatchRequestQueue()
     private var python: PythonEngine?
     private var extractorEngine: YTDLPExtractorEngine?
     private var playlistAnalyzerEngine: YTDLPPlaylistAnalyzer?

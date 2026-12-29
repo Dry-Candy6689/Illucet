@@ -9,6 +9,11 @@ extension XCTestCase {
         file: StaticString = #filePath,
         line: UInt = #line
     ) {
+        let closeUpload = app.buttons["upload.close"]
+        if closeUpload.exists && closeUpload.isHittable {
+            closeUpload.tap()
+            XCTAssertTrue(closeUpload.waitForNonExistence(timeout: 4), file: file, line: line)
+        }
         if name == "Queue", !app.buttons["navigation.queue"].exists || !app.buttons["navigation.queue"].isHittable {
             selectWorkspaceTab("Download", in: app, file: file, line: line)
             _ = app.buttons["navigation.queue"].waitForExistence(timeout: 3)
@@ -56,7 +61,7 @@ extension XCTestCase {
             predicate: NSPredicate { _, _ in
                 let content = app.descendants(matching: .any).matching(NSPredicate(
                     format: "identifier IN %@",
-                    ["tab.watch", "tab.upload", "tab.download", "tab.queue", "tab.history", "tab.settings", "watch.navigation.home"]
+                    ["tab.watch", "upload.close", "tab.download", "tab.queue", "tab.history", "tab.settings", "watch.navigation.home"]
                 )).firstMatch
                 return content.exists || self.workspaceTabControls("Download", in: app)
                     .contains(where: \.exists)
@@ -220,6 +225,7 @@ extension XCTestCase {
         // full frame therefore includes areas where a tap can hit a bar.
         let bars = app.navigationBars.allElementsBoundByIndex
             + app.tabBars.allElementsBoundByIndex
+            + app.otherElements.matching(identifier: "navigation.floatingBar").allElementsBoundByIndex
         for bar in bars {
             // Covered workspace bars remain in the accessibility tree beneath
             // sheets, but cannot obstruct controls in the presented sheet.
@@ -302,7 +308,7 @@ extension XCTestCase {
         // is visible. Resolve all matches and let the caller choose a hittable
         // element, instead of letting a single subscript choose a hidden one.
         let icon = [
-            "Watch": "play.rectangle", "Upload": "arrow.up.circle",
+            "Watch": "play.rectangle",
             "Download": "arrow.down.circle", "Queue": "list.bullet.rectangle",
             "History": "clock.arrow.circlepath", "Settings": "gearshape",
         ][name] ?? name

@@ -3,6 +3,11 @@
 Use Xcode 27 through a command-local `DEVELOPER_DIR`, and generate project changes
 from `project.yml` with `xcodegen generate`. Preserve the iOS 26 deployment floor.
 
+Debug builds include **Flow → You → Settings → Playback log**.
+Enable recording before reproducing a problem, then tap **Copy log**. The log
+stays on this device, excludes Incognito and clears when turned off. Public
+Release builds omit recording, storage and the settings page.
+
 ## Fast checks
 
 Image extractors are bundled separately from the on-device yt-dlp updater. The
@@ -66,17 +71,27 @@ The same runner flag enables `BackgroundUploadUITests` on a simulator. This
 test asks for local notification permission, sends a generated movie to a
 loopback receiver that waits for Home and taps the iOS banner. Only the
 receiver's receipt is synthetic. No Google account or upload service is used.
+The same simulator flag enables the Flow update banner tests. They use a
+fixture release and tap a local alert with Illucet running and after termination.
+Neither test installs an update.
 
-Each live command below requires separate explicit authorization. Run only the
-approved command on a dedicated simulator. None signs in, uploads or changes an account.
+Run guest checks against public content separately on a dedicated simulator.
+Use the matching live flag for each command. These checks have standing project
+approval and do not sign in, upload or change an account.
 
 - `watch-live` checks the Big Buck Bunny preview, search, full playback, a 2×
   hold, lock and unlock, speed restoration, landscape, seeking and resume near 1:28. It also
   visits the Home Screen to observe automatic Picture in Picture and checks
   background progress with audio enabled. Screen lock needs a device check.
 - `search-live` checks guest suggestions, creator matches, search filters and Shorts shelves for MKBHD and Mrwhosetheboss.
-- `shorts-live` prepares three public Shorts from MKBHD search results and checks the paused buffers without playing them.
-- `watch-stream-live` checks native playback of that film without the UI. It reports lookup time, first-frame timing before and after buffering, the offered resolution and playback dimensions.
+- `shorts-live` prepares three public Shorts from the MKBHD channel and checks paused buffers and reuse after a swipe or a trip Home.
+- `adaptive-live` combines the Shorts and Watch stream flags. It checks one film and three Shorts, including backward swipes and memory use.
+- `opening-live` uses `ILLUCET_OPENING_PROBE=1` with `ILLUCET_WATCH_STREAM_LIVE=1` to check Big Buck Bunny and a public 9to5Mac video after a simulated pause.
+- `shelf-live` opens two public Shorts from Home, swipes to a third, checks playback, counts and top comments, then returns and reopens the first. Set `ILLUCET_SHELF_SHORT_ID` to a distinct public Short ID to time the fourth tile. `ILLUCET_SHELF_LOSS=1` simulates a stream failure on reopening and checks the recovered position. Add `ILLUCET_SHELF_TAP_MS=600` to select it 600 ms after Home loads, before UI automation can finish scrolling. Accepts 0–3000 ms. Add `ILLUCET_SHELF_REPLAY=1` to let the reopened Short play to its natural end and check that the next pass advances without a sustained spinner.
+- `resume-live` checks that a public 9to5Mac video resumes on the same item after a five-second pause. It then simulates connection loss in the background and checks native recovery four times. Use `ILLUCET_RESUME_LOCK=1` for manual simulator locks without a simulated failure, or `ILLUCET_RESUME_REMOTE=1` to simulate a media services reset and remote Play in the background.
+- `discussion-live` checks public discussion pages and replies separately from playback.
+- `swipe-live` swipes through three muted public MKBHD Shorts and back. It checks the picture, counts and foreground media session, then simulates Previous and Next without hardware.
+- `watch-stream-live` checks Big Buck Bunny without the UI. It times cold and buffered starts, checks seeking with separate tracks when present, and tests a distinct backup when the public catalog allows one.
 - `feed-live` requests guest results, public thumbnails and muted previews,
   checks CC when a track is available, tests pull-to-refresh, expands and
   collapses the movie by swiping and reads comments and replies on Big Buck Bunny
@@ -84,18 +99,22 @@ approved command on a dedicated simulator. None signs in, uploads or changes an 
   compatible Short it checks hold gestures, description, options, clearing the
   screen and a paused player after leaving the app.
   The extra `ILLUCET_CHANNEL_LIVE=1` opt-in includes Blender’s public channel.
-- `channel-live` checks public Veritasium channel pages, sort choices,
-  playlist contents, posts and thumbnails without additional playback.
+- `channel-live` checks Veritasium’s featured channels, tabs, sorting, playlists
+  and posts, then opens The Studio from MKBHD’s Home tab and returns without playback.
 - `watch-download-live` downloads that Blender film as a guest via Flow's
   capped MP4 preset with temporary storage. It checks the playable file, streams,
   untouched draft, original artwork, metadata and limits on public top comments
-  and replies. It never opts in to dislike estimates or SponsorBlock.
+  and replies. SponsorBlock stays off.
 
 ```sh
 DEVELOPER_DIR=/Applications/Xcode.app/Contents/Developer ILLUCET_SIMULATOR_ID=<simulator-uuid> ILLUCET_WATCH_LIVE=1 Scripts/verify.sh watch-live
 DEVELOPER_DIR=/Applications/Xcode.app/Contents/Developer ILLUCET_SIMULATOR_ID=<simulator-uuid> ILLUCET_WATCH_STREAM_LIVE=1 Scripts/verify.sh watch-stream-live
 DEVELOPER_DIR=/Applications/Xcode.app/Contents/Developer ILLUCET_SIMULATOR_ID=<simulator-uuid> ILLUCET_SEARCH_LIVE=1 Scripts/verify.sh search-live
 DEVELOPER_DIR=/Applications/Xcode.app/Contents/Developer ILLUCET_SIMULATOR_ID=<simulator-uuid> ILLUCET_SHORTS_LIVE=1 Scripts/verify.sh shorts-live
+DEVELOPER_DIR=/Applications/Xcode.app/Contents/Developer ILLUCET_SIMULATOR_ID=<simulator-uuid> ILLUCET_SHELF_LIVE=1 Scripts/verify.sh shelf-live
+DEVELOPER_DIR=/Applications/Xcode.app/Contents/Developer ILLUCET_SIMULATOR_ID=<simulator-uuid> ILLUCET_RESUME_LIVE=1 Scripts/verify.sh resume-live
+DEVELOPER_DIR=/Applications/Xcode.app/Contents/Developer ILLUCET_SIMULATOR_ID=<simulator-uuid> ILLUCET_DISCUSSION_LIVE=1 Scripts/verify.sh discussion-live
+DEVELOPER_DIR=/Applications/Xcode.app/Contents/Developer ILLUCET_SIMULATOR_ID=<simulator-uuid> ILLUCET_SWIPE_LIVE=1 Scripts/verify.sh swipe-live
 DEVELOPER_DIR=/Applications/Xcode.app/Contents/Developer ILLUCET_SIMULATOR_ID=<simulator-uuid> ILLUCET_FEED_LIVE=1 Scripts/verify.sh feed-live
 DEVELOPER_DIR=/Applications/Xcode.app/Contents/Developer ILLUCET_SIMULATOR_ID=<simulator-uuid> ILLUCET_CHANNEL_PAGES_LIVE=1 Scripts/verify.sh channel-live
 DEVELOPER_DIR=/Applications/Xcode.app/Contents/Developer ILLUCET_SIMULATOR_ID=<simulator-uuid> ILLUCET_WATCH_DOWNLOAD_LIVE=1 Scripts/verify.sh watch-download-live
@@ -115,9 +134,7 @@ Only the unit target runs. Authorized live-download and live-updater methods are
 explicitly excluded. Results are stored outside source files; a run with zero executed tests
 is not evidence of success. Use iPhone/iPad on installed iOS 26 and 27 runtimes.
 UI tests run separately with the IllucetUITests target and deterministic fixtures.
-`PipUITests` covers the guide, repeat-until-confirmed disable appeal and PiP's
-first-download shortcut hint, redundant-hint suppression, visible highlight fade,
-activity-choice migration, target-relative gaze and one-tap final-message exit. `RefinementUITests` covers independent inline
+`RefinementUITests` covers independent inline
 Queue/History selection, mixed video/audio transfer admission, one-line SponsorBlock
 labels/popovers, direct Shortcut import and Storage separator feedback. These tests
 use isolated Debug fixtures; `PhysicalRefinementUITests` instead requires explicit
@@ -179,7 +196,7 @@ live run on an isolated simulator. Set `ILLUCET_MIXED_BULK_LIVE=1`,
 `ILLUCET_MIXED_BULK_SAMPLES` to a private JSON array of `{site,url,kind}` public
 samples, `ILLUCET_MIXED_BULK_STATE` to that simulator's saved-state path, and
 `ILLUCET_MIXED_BULK_RECEIPT` to a private output JSON path.
-Start with an empty test queue, completed onboarding and charging-only disabled.
+Start with an empty test queue and charging-only disabled.
 It imports through the UI, verifies one durable mixed batch, decodes images and
 checks the videos' native probes. Decode the receipt's saved files separately
 with FFmpeg, since Automatic can preserve containers AVFoundation cannot read.
@@ -249,7 +266,7 @@ separate from OS-controlled native transfers and from an extended processing gra
 
 ## Download timing
 
-`Scripts/benchmark-ytdlp.py` compares an authorized native-download log with upstream yt-dlp. Keep logs and measurements outside the repository. Network comparisons require explicit opt-in; simulator timing does not establish device performance.
+`Scripts/benchmark-ytdlp.py` compares an authorized native-download log with upstream yt-dlp. Keep logs and measurements outside the repository. Run public comparisons separately with the live flags. Simulator timing does not establish device performance.
 
 ## Dependency update
 
@@ -392,18 +409,13 @@ simulator. Install the bundled Shortcut first and set
 `TEST_RUNNER_ILLUCET_SYSTEM_SHORTCUT_SMOKE=1` for that isolated test. It completes
 Apple's data-sharing prompt and verifies a persisted job waiting for charging.
 
-## PiP and identity checks
+## Identity checks
 
 Run `Scripts/verify.sh static` for identity, source-structure and Python checks.
 `python3 Scripts/verify-branding.py --forbid <retired-name>` also scans current
 tracked/untracked files and filenames case-insensitively; `--bundle <app-path>`
 extends the scan to a packaged app. Git history and ignored build products are
 outside the current-source scan.
-
-Run `-only-testing:IllucetTests/PipTests` and
-`-only-testing:IllucetUITests/PipUITests` for guide routing, typing, skip/replay,
-mascot taps, preference persistence, cadence and large-text coverage.
-`--pip-fast-text` accelerates dialogue only in Debug.
 
 `Scripts/package-runtime-dependencies.sh <absolute-output-directory>` packages the
 currently verified runtimes with the names expected by CI and emits a SHA-256 file.

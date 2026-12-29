@@ -3,6 +3,13 @@ import Testing
 @testable import Illucet
 
 struct RefinementTests {
+    @Test @MainActor func brandedIdentityAndDownloadShortcutArePackaged() throws {
+        #expect(AppIdentity.displayName == "Illucet")
+        #expect(AppIdentity.URLScheme == "illucet")
+        let shortcut = try #require(Bundle.main.url(forResource: "Download with Illucet", withExtension: "shortcut"))
+        #expect(try Data(contentsOf: shortcut).count > 1_000)
+    }
+
     @Test func oldGlobalQuickStartMigratesWithoutChangingSavedOutputChoices() throws {
         var snapshot = IllucetSnapshot.empty
         snapshot.settings.experience.instantQuickStart = true
@@ -21,17 +28,19 @@ struct RefinementTests {
         #expect(AppSettings.defaults.thumbnailBehavior == .includeVideoThumbnail)
     }
 
-    @Test func oldAppealDisplayDoesNotMeanTheUserConfirmedDisabling() throws {
-        var local = PipLocalState()
-        local.disableAppealShown = true
-        let data = try JSONEncoder().encode(local)
-        let restored = try JSONDecoder().decode(PipLocalState.self, from: data)
-        #expect(restored.disableConfirmed != true)
-        var snapshot = IllucetSnapshot.empty
-        snapshot.firstRunState.pip = restored
-        #expect(IllucetAppPersistedState.restoring(snapshot).firstRunState.pip?.disableConfirmed != true)
-        snapshot.settings.pipPreferences.enabled = false
-        #expect(IllucetAppPersistedState.restoring(snapshot).firstRunState.pip?.disableConfirmed == true)
+    @Test func oldCompanionKeysAreIgnoredWhenReadingSettingsAndFirstRunState() throws {
+        let data = try JSONEncoder().encode(IllucetSnapshot.empty)
+        var snapshot = try #require(JSONSerialization.jsonObject(with: data) as? [String: Any])
+        for key in ["settings", "firstRunState"] {
+            var section = try #require(snapshot[key] as? [String: Any])
+            section["pip"] = ["enabled": true, "frequency": "downloadUpdates"]
+            snapshot[key] = section
+        }
+        let restored = try JSONDecoder().decode(IllucetSnapshot.self, from: JSONSerialization.data(withJSONObject: snapshot))
+        #expect(restored.settings == IllucetSnapshot.empty.settings)
+        #expect(restored.firstRunState == IllucetSnapshot.empty.firstRunState)
+        let roundTrip = try JSONEncoder().encode(restored)
+        #expect(!String(decoding: roundTrip, as: UTF8.self).contains("\"pip\":"))
     }
 
     @Test(arguments: [DownloadStage.downloadingVideo, .downloadingAudio, .downloadingThumbnail,
@@ -119,16 +128,5 @@ struct RefinementTests {
             requestedRemovals: [MediaTimeRange(startSeconds: 55, endSeconds: 65)])
         let missing = try SponsorBlockChapterMerger.merge(creatorChapters: [], includeCreatorChapters: false, plan: plan, timeline: removed)
         #expect(missing.chapters.isEmpty)
-    }
-
-    @Test func mascotStaysBesideTheTargetWithoutCoveringDialogue() {
-        let size = CGSize(width: 402, height: 780)
-        for focus in [CGRect(x: 20, y: 140, width: 362, height: 180), CGRect(x: 20, y: 500, width: 362, height: 60)] {
-            let placement = PipGuidePlacement(size: size, focus: focus, dialogueHeight: 180, mascotSize: 96)
-            #expect(!placement.mascot.intersects(focus))
-            #expect(!placement.mascot.intersects(placement.dialogue))
-            #expect(CGRect(origin: .zero, size: size).contains(placement.mascot))
-            #expect(min(abs(placement.mascot.minY - focus.maxY), abs(placement.mascot.maxY - focus.minY)) <= 12)
-        }
     }
 }

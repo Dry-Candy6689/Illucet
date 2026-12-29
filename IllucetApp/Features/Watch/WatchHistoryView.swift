@@ -170,6 +170,7 @@ struct WatchHistoryView: View {
 
     private func videoRow(_ record: WatchRecord) -> some View {
         let video = record.video
+        let record = library.playbackRecord(video.id) ?? record
         let layout = typeSize.isAccessibilitySize ? AnyLayout(VStackLayout(alignment: .leading, spacing: 9))
                                                   : AnyLayout(HStackLayout(alignment: .top, spacing: 13))
         return HStack(alignment: .top, spacing: 0) {

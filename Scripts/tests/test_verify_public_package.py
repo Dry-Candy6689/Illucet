@@ -23,6 +23,31 @@ class PublicPackageTests(unittest.TestCase):
                 self.assertEqual(module.main(), 0)
                 self.assertEqual(inspect.call_args.args[0], "Example.app/PythonPackages/example.py")
 
+    def test_linker_paths_are_rejected_in_both_app_executables(self):
+        output = io.BytesIO()
+        with zipfile.ZipFile(output, "w") as archive:
+            for name in ("Illucet", "PlugIns/IllucetLiveActivity.appex/IllucetLiveActivity"):
+                archive.writestr("Payload/Illucet.app/" + name, b"\x00/tmp/X/Intermediates.noindex/X.swiftmodule\x00")
+        issues = module.inspect_payload("release.ipa", output.getvalue(), [])
+        self.assertEqual(len(issues), 2)
+        self.assertTrue(all(issue.endswith("local linker paths in release executable") for issue in issues))
+
+    def test_public_application_excludes_internal_settings_and_storage(self):
+        for marker in (b"watch.playbackLog.v1", "Playback log".encode("utf-16-le"), b"YouTubeKit"):
+            data = io.BytesIO()
+            with zipfile.ZipFile(data, "w") as archive:
+                archive.writestr("Payload/Illucet.app/Illucet", marker)
+            issues = module.inspect_payload("release.ipa", data.getvalue(), [])
+            self.assertEqual(issues, ["release.ipa!Payload/Illucet.app/Illucet: internal feature in release executable"])
+            self.assertEqual(module.inspect_payload("debug.swift", marker, []), [])
+
+    def test_simulated_entitlements_do_not_disclose_a_team(self):
+        prefix = b"<key>application-identifier</key>\n\t<string>"
+        suffix = b".com.local.illucet.activity</string>"
+        self.assertEqual(module.inspect_payload("binary", prefix + b"0000000000" + suffix, []), [])
+        sample = prefix + b"EXAMPLE123" + suffix
+        self.assertEqual(module.inspect_payload("binary", sample, []), ["binary: developer App ID prefix"])
+
     def test_reports_categories_without_echoing_values(self):
         secret = "ghp_" + "a" * 36
         results = module.inspect_payload("payload.bin", secret.encode(), [])

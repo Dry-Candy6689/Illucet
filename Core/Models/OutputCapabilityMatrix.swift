@@ -118,33 +118,19 @@ enum OutputCapabilityMatrix {
         if configuration.mode != .audioOnly {
             return [.none, .includeVideoThumbnail, .thumbnailOnly, .separate]
         }
-        guard
-            configuration.mode == .audioOnly,
-            ConversionCapabilityMatrix.audio(configuration.audioCodec) != nil
-        else {
-            return [.none, .separate, .thumbnailOnly]
-        }
+        // Automatic and Original resolve the codec only after source selection.
+        // Keep the requested cover intact until the output plan can validate it.
+        return [.none, .embed, .separate, .separateAndEmbed, .thumbnailOnly]
+    }
+
+    // Presets have no selected source yet. Only reject an explicit output
+    // combination that is already known to be incompatible.
+    static func hasIncompatibleAudioCover(_ configuration: DownloadConfiguration) -> Bool {
+        guard configuration.mode == .audioOnly, configuration.thumbnailBehavior.embeds,
+              let capability = ConversionCapabilityMatrix.audio(configuration.audioCodec) else { return false }
         let container = configuration.container == .automatic
-            ? OutputConversionPlanner.defaultContainer(
-                for: configuration.audioCodec
-            )
-            : configuration.container
-        guard
-            let container,
-            ConversionCapabilityMatrix.supportsArtwork(
-                codec: configuration.audioCodec,
-                container: container
-            )
-        else {
-            return [.none, .separate, .thumbnailOnly]
-        }
-        return [
-            .none,
-            .separate,
-            .embed,
-            .separateAndEmbed,
-            .thumbnailOnly,
-        ]
+            ? capability.containers.first ?? .automatic : configuration.container
+        return !capability.supportsArtworkIn.contains(container)
     }
 
     static func normalized(
@@ -231,7 +217,7 @@ enum OutputCapabilityMatrix {
         if !enabledThumbnailBehaviors(for: result).contains(
             result.thumbnailBehavior
         ) {
-            result.thumbnailBehavior = .separate
+            result.thumbnailBehavior = result.mode == .audioOnly ? .embed : .separate
         }
         if !ThumbnailService.supportedOutputFormats.contains(
             result.thumbnailFormat
@@ -273,7 +259,7 @@ enum OutputCapabilityMatrix {
         if result.bundleStyle == .mediaAndThumbnail,
            !result.thumbnailBehavior.downloadsSeparately,
            result.thumbnailBehavior != .includeVideoThumbnail {
-            result.thumbnailBehavior = .separate
+            result.thumbnailBehavior = result.thumbnailBehavior.embeds ? .separateAndEmbed : .separate
         } else if result.bundleStyle != .mediaOnly,
                   result.thumbnailBehavior == .none {
             result.thumbnailBehavior = .separate
@@ -314,6 +300,9 @@ enum OutputCapabilityMatrix {
         if result.thumbnailBehavior == .thumbnailOnly {
             result.thumbnailBehavior = .none
         }
+        if value.mode == .audioOnly, mode != .audioOnly, result.thumbnailBehavior == .embed {
+            result.thumbnailBehavior = .includeVideoThumbnail
+        }
         result.mode = mode
         return normalized(result)
     }
@@ -326,6 +315,10 @@ enum OutputCapabilityMatrix {
         result.requestKind = nil
         if behavior == .thumbnailOnly, value.thumbnailBehavior != .thumbnailOnly {
             result.cropArtworkSquare = false
+        }
+        if value.mode == .audioOnly, value.bundleStyle == .mediaAndThumbnail,
+           behavior == .embed || behavior == .none {
+            result.bundleStyle = .mediaOnly
         }
         result.thumbnailBehavior = behavior
         return normalized(result)

@@ -62,21 +62,6 @@ def _options(page, limit, source):
     return options, logger
 
 
-def _creator(row):
-    key = row.get("id")
-    name = media._watch_text(row.get("channel") or row.get("title"), 512)
-    if (not name or not isinstance(key, str) or not channel._CHANNEL.fullmatch(key)
-            or key != row.get("channel_id") or row.get("ie_key") != "YoutubeTab"):
-        return None
-    handle = media._watch_text(row.get("uploader_id"), 360)
-    image = next((art for t in row.get("thumbnails") or []
-                  if isinstance(t, dict) and (art := channel._art("https:" + t["url"] if str(t.get("url")).startswith("//") else t.get("url")))), None)
-    return {"id": key, "name": name, "avatarID": image,
-            "handle": handle if handle and handle.startswith("@") and "/" not in handle else None,
-            "followers": media._watch_count(row.get("channel_follower_count")),
-            "videoCount": media._watch_count(row.get("playlist_count"))}
-
-
 def results(request, *, ydl_factory=YoutubeDL):
     query, page = request.get("query"), request.get("page", 0)
     filters = request.get("filters", {})
@@ -125,7 +110,7 @@ def results(request, *, ydl_factory=YoutubeDL):
     for row in [*rows, *clips.values()]:
         if not isinstance(row, dict):
             continue
-        if kind in (None, "channels") and (creator := _creator(row)):
+        if kind in (None, "channels") and (creator := channel._creator(row)):
             creators[creator["id"]] = creator
         elif kind in (None, "playlists") and row.get("ie_key") == "YoutubeTab":
             key = row.get("id")

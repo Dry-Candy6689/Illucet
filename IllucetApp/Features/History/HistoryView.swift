@@ -23,7 +23,7 @@ struct HistoryView: View {
         NavigationStack {
             ZStack {
                 IllucetBackground()
-                if model.history.isEmpty {
+                if model.regularHistory.isEmpty {
                     EmptyStateView(
                         systemImage: "clock.arrow.circlepath",
                         title: "No history yet",
@@ -82,7 +82,7 @@ struct HistoryView: View {
                 Button("Cancel", role: .cancel) {}
             } message: { Text("Removing records keeps files. Photos library items are kept.") }
             .toolbar {
-                if !model.history.isEmpty {
+                if !model.regularHistory.isEmpty {
                     ToolbarItem(placement: .topBarTrailing) {
                         Menu {
                             Picker("Status", selection: $statusFilter) {
@@ -155,7 +155,7 @@ struct HistoryView: View {
     }
 
     private var filteredRecords: [HistoryRecord] {
-        model.history
+        model.regularHistory
             .filter { record in
                 switch statusFilter {
                 case .all: true

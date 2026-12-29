@@ -105,6 +105,7 @@ enum PythonRequestIDAllocator {
 }
 
 final class PythonEngine: @unchecked Sendable {
+    static let publicReadLimit = Int(ILLUCET_PYTHON_PUBLIC_READ_LIMIT)
     private let handle: OpaquePointer
     private let recorder: PythonEventRecorder
     private let stateLock = NSLock()
@@ -160,28 +161,33 @@ final class PythonEngine: @unchecked Sendable {
 
     func execute(
         requestID: UInt64,
-        requestJSON: String
+        requestJSON: String,
+        publicWatch: Bool = false
     ) async throws -> String {
         let cancellationState = PythonExecutionCancellationState()
         return try await withTaskCancellationHandler {
             defer { cancellationState.finish() }
             try Task.checkCancellation()
 
-            let result = await Task.detached(priority: .userInitiated) {
-                guard !cancellationState.shouldSkipEnqueue else {
-                    return (
-                        code: Int32(ILLUCET_PYTHON_CANCELLED),
-                        response: Optional<String>.none,
-                        message: Optional(
-                            "Cancellation acknowledged before enqueue."
-                        )
-                    )
+            // The C bridge waits on a condition variable for the duration of a
+            // network read. Keep that wait off Swift's cooperative executors.
+            let result = await withCheckedContinuation { continuation in
+                DispatchQueue.global(qos: .userInitiated).async {
+                    if cancellationState.shouldSkipEnqueue {
+                        continuation.resume(returning: (
+                            code: Int32(ILLUCET_PYTHON_CANCELLED),
+                            response: Optional<String>.none,
+                            message: Optional("Cancellation acknowledged before enqueue.")
+                        ))
+                        return
+                    }
+                    continuation.resume(returning: self.executeBlocking(
+                        requestID: requestID,
+                        requestJSON: requestJSON,
+                        publicWatch: publicWatch
+                    ))
                 }
-                return self.executeBlocking(
-                    requestID: requestID,
-                    requestJSON: requestJSON
-                )
-            }.value
+            }
 
             try Task.checkCancellation()
             switch result.code {
@@ -264,7 +270,8 @@ final class PythonEngine: @unchecked Sendable {
 
     private func executeBlocking(
         requestID: UInt64,
-        requestJSON: String
+        requestJSON: String,
+        publicWatch: Bool
     ) -> (
         code: Int32,
         response: String?,
@@ -277,6 +284,7 @@ final class PythonEngine: @unchecked Sendable {
                 handle,
                 requestID,
                 request,
+                publicWatch,
                 &rawResponse,
                 &rawError
             )

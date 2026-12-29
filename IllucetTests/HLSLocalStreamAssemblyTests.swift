@@ -659,7 +659,7 @@ struct HLSLocalStreamAssemblyTests {
         try generateHLSFragmentedFixture(at: fragmented)
         let fragmentedData = try Data(contentsOf: fragmented)
         let initializationOnly = try fragmentedHLSParts(fragmentedData)[0]
-        let standard = try generateHLSStandardFixtures(in: parent.root)
+        let standard = try generateSeparatedPlaybackFixtures(in: parent.root)
         let cases: [(String, Data)] = [
             ("truncated", initializationOnly),
             ("corrupt", Data(repeating: 0xA5, count: 1_024)),
@@ -1365,7 +1365,7 @@ private func generateHLSFragmentedFixture(at URL: URL) throws {
     }
 }
 
-private func generateHLSStandardFixtures(
+func generateSeparatedPlaybackFixtures(
     in root: URL
 ) throws -> (video: URL, audio: URL) {
     let video = root.appending(path: "fixture-video.mp4")

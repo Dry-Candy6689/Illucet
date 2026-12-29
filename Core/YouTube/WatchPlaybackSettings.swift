@@ -63,6 +63,17 @@ struct WatchSponsorSettings: Codable, Equatable, Sendable {
         enabled ? Set(SponsorBlockCategory.allCases.filter { self[$0].mode != .off }) : []
     }
 
+    var downloadCuts: [SponsorBlockCategory] {
+        SponsorBlockCategory.allCases.filter { self[$0].mode == .skip }
+    }
+
+    var valid: Bool {
+        rules.allSatisfy { key, rule in
+            guard let category = SponsorBlockCategory(rawValue: key) else { return false }
+            return category.watchModes.contains(rule.mode) && rule.color.isValid
+        }
+    }
+
     mutating func resetRules() { rules = [:] }
 }
 
@@ -71,6 +82,18 @@ struct WatchSeekStyle: Codable, Equatable, Sendable {
     var diameter = 12.0
     var thickness = 4.0
     var chapters = true
+}
+
+enum WatchPreviewMode: String, CaseIterable, Codable, Sendable {
+    case wifi = "Wi-Fi only", all = "Wi-Fi and cellular", off = "Off"
+
+    func allows(_ path: NetworkPathSnapshot) -> Bool {
+        switch self {
+        case .off: false
+        case .wifi: path.isUnmeteredLocalNetwork
+        case .all: path.isSatisfied && !path.isConstrained
+        }
+    }
 }
 
 enum WatchShortEnd: String, Codable, CaseIterable, Sendable {
@@ -83,14 +106,45 @@ struct WatchPlaybackSettings: Codable, Equatable, Sendable {
     var shortSpeed = 1.0
     var holdSpeed = 2.0
     var jump = 10
-    var shortEnd = WatchShortEnd.stop
+    var shortEnd = WatchShortEnd.replay
+    // Earlier preferences and backups don't contain this opt-in.
+    private var extendedBuffer: Bool?
+    var aggressivePreloading: Bool {
+        get { extendedBuffer == true }
+        set { extendedBuffer = newValue ? true : nil }
+    }
+    private var cellularOpenings: Bool?
+    var preloadOnCellular: Bool {
+        get { cellularOpenings == true }
+        set { cellularOpenings = newValue ? true : nil }
+    }
+
+    func allowsCellularHome(on path: NetworkPathSnapshot) -> Bool {
+        preloadOnCellular && path.interface == .cellular && path.isSatisfied && !path.isConstrained
+    }
+
     var seek = WatchSeekStyle()
     var sponsors = WatchSponsorSettings()
+
+    var valid: Bool {
+        WatchTimeline.rates.contains(videoSpeed) && WatchTimeline.rates.contains(shortSpeed)
+            && WatchTimeline.rates.contains(holdSpeed) && Self.jumpIntervals.contains(jump)
+            && seek.color.isValid && (0...24).contains(seek.diameter)
+            && (2...8).contains(seek.thickness) && sponsors.valid
+    }
 
     static func restore(from store: UserDefaults, key: String) -> Self {
         var value: Self
         if let data = store.data(forKey: key), let saved = try? JSONDecoder().decode(Self.self, from: data) {
             value = saved
+            // An earlier default was recorded as Play next when any unrelated
+            // playback setting changed. Respect the old explicit Autoscroll
+            // switch and all choices made after this one-time migration.
+            if saved.shortEnd == .next, !store.bool(forKey: "watch.replayDefaultApplied"),
+               store.object(forKey: "watch.shortReplayBeforeAutoscroll") == nil {
+                value.shortEnd = .replay
+                if let updated = try? JSONEncoder().encode(value) { store.set(updated, forKey: key) }
+            }
         } else {
             value = Self()
             // Earlier builds shared a single speed between the two players.
@@ -100,6 +154,9 @@ struct WatchPlaybackSettings: Codable, Equatable, Sendable {
             }
             value.holdSpeed = store.object(forKey: "watch.holdSpeed") as? Double ?? 2
             value.sponsors.enabled = store.bool(forKey: "watch.sponsor")
+        }
+        if !store.bool(forKey: "watch.replayDefaultApplied") {
+            store.set(true, forKey: "watch.replayDefaultApplied")
         }
         if !WatchTimeline.rates.contains(value.videoSpeed) { value.videoSpeed = 1 }
         if !WatchTimeline.rates.contains(value.shortSpeed) { value.shortSpeed = 1 }
@@ -173,6 +230,35 @@ extension WatchTimeline {
         }.sorted { lhs, rhs in
             lhs.start == rhs.start ? lhs.end > rhs.end : lhs.start < rhs.start
         }
+    }
+
+    struct SkipWindow: Equatable {
+        let start: Double
+        let landing: Double
+        let through: Double
+    }
+
+    /// Measure lead time in content the viewer will actually see. Two breaks
+    /// separated by a few seconds need both landings ready before the first.
+    /// Unlike automaticSkip, this never joins or removes those intervening seconds.
+    static func skipWindow(at time: Double, speed: Double, duration: Double,
+                           in markers: [WatchSegment]) -> SkipWindow? {
+        guard time.isFinite, time >= 0, duration.isFinite, duration > time, speed.isFinite else { return nil }
+        let rate = min(4, max(1, speed))
+        var lead = 24 * rate
+        var cursor = time
+        var start: Double?
+        var landing = time
+        for mark in markers where mark.rule.mode == .skip && mark.end > cursor {
+            let gap = max(0, mark.start - cursor)
+            if gap > lead { break }
+            if start == nil { start = mark.start }
+            if landing == time || mark.start <= landing { landing = mark.end }
+            lead -= gap
+            cursor = min(duration, mark.end)
+        }
+        guard let start, landing < duration else { return nil }
+        return .init(start: start, landing: landing, through: min(duration, cursor + 5 * rate))
     }
 
     /// Chain overlapping automatic skips only. A marker or a prompt cannot

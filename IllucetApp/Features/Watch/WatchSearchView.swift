@@ -52,12 +52,17 @@ struct WatchSearchOptions: View {
 }
 
 struct WatchSuggestions: View {
+    @EnvironmentObject private var model: IllucetAppModel
     @EnvironmentObject private var library: WatchLibrary
     @AppStorage("watch.searchPredictions") private var predictions = true
     @AppStorage("watch.searchHistory") private var history = true
     @State private var suggestions = [String]()
     @State private var completed = ""
+    @State private var remoteChannels = [WatchSearchPage.Channel]()
+    @State private var channelTerm = ""
     let query: String
+    let known: [WatchSearchPage.Channel]
+    let openChannel: (WatchVideo) -> Void
     let fixture: Bool
     let choose: (String) -> Void
     let fill: (String) -> Void
@@ -66,7 +71,24 @@ struct WatchSuggestions: View {
     var body: some View {
         let recent = history ? library.recentSearches : []
         let rows = WatchSearchTerm.choices(history: recent, predictions: predictions && completed == term ? suggestions : [], query: term)
+        let matches = !predictions ? [] : known.isEmpty && channelTerm == term ? remoteChannels : known
         VStack(spacing: 0) {
+            ForEach(matches.prefix(3)) { channel in
+                Button { openChannel(channel.destination) } label: {
+                    HStack(spacing: 12) {
+                        WatchAvatar(avatarID: channel.avatarID, channelID: channel.id, size: 34)
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text(channel.name).font(.body.weight(.medium)).lineLimit(1)
+                            Text(channel.handle ?? "Channel").font(.caption).foregroundStyle(.secondary).lineLimit(1)
+                        }
+                        Spacer()
+                        Image(systemName: "chevron.right").font(.caption).foregroundStyle(.secondary).padding(.trailing, 14)
+                    }.frame(minHeight: 54).contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel("View channel, \(channel.name)")
+                .accessibilityIdentifier("watch.suggestedChannel.\(channel.id)")
+            }
             ForEach(rows, id: \.self) { value in
                 let previous = recent.contains(value)
                 HStack(spacing: 0) {
@@ -106,6 +128,21 @@ struct WatchSuggestions: View {
                 suggestions = values
                 completed = key
             } catch { /* Local matches remain usable when prediction is unavailable. */ }
+            // Avoid a second request for every keystroke. A loosely typed
+            // handle can return unrelated text suggestions and no channel.
+            guard !fixture, !Task.isCancelled, known.isEmpty, !key.contains("/"), !key.contains("="),
+                  WatchSearchTerm.normalized(key).count >= 5,
+                  key.split(whereSeparator: { $0.isWhitespace }).count <= 3,
+                  key.hasPrefix("@") || completed != key || !suggestions.contains(where: { WatchSearchTerm.relevant($0, to: key) }) else { return }
+            do {
+                try await Task.sleep(for: .milliseconds(340))
+                var filters = WatchSearchFilters()
+                filters.choose(.type, "channels")
+                let page = try await model.runtime.watchResults(key, filters: filters, page: 0)
+                try Task.checkCancellation()
+                remoteChannels = WatchSearchPage.Channel.matching(key, channels: page.channels, videos: [])
+                channelTerm = key
+            } catch { /* Keep the local matches. */ }
         }
     }
 }
@@ -192,15 +229,14 @@ struct WatchSearchResults: View {
 
     private func channel(_ info: WatchSearchPage.Channel, featured: Bool) -> some View {
         // This target carries a channel identity only. It is never playable.
-        let target = WatchVideo(id: info.id, title: info.name, creator: info.name, handle: info.handle,
-                                channelID: info.id, avatarID: info.avatarID)
+        let target = info.destination
         let stats = [info.followers.map { "\(WatchFormat.compact($0)) subscribers" },
                      info.videoCount.map { "\(WatchFormat.compact($0)) videos" }].compactMap { $0 }.joined(separator: " · ")
         let expanded = featured && info.matches(request.search, exactly: true)
         return VStack(alignment: .leading, spacing: 15) {
             Button { navigation.showChannel(target) } label: {
                 HStack(spacing: 16) {
-                    WatchAvatar(name: info.name, avatarID: info.avatarID, size: wide ? 76 : 60)
+                    WatchAvatar(avatarID: info.avatarID, channelID: info.id, size: wide ? 76 : 60)
                     VStack(alignment: .leading, spacing: 4) {
                         Text(info.name).font(wide ? .title2.bold() : .headline).lineLimit(2)
                         if let handle = info.handle { Text(handle).font(.subheadline).foregroundStyle(.secondary) }
@@ -219,7 +255,7 @@ struct WatchSearchResults: View {
                             .padding(.horizontal, 18).frame(maxWidth: expanded ? .infinity : nil, minHeight: 42)
                             .overlay(Capsule().stroke(.secondary))
                     }.buttonStyle(.plain).accessibilityIdentifier("watch.viewResultChannel")
-                }.task(id: info.id) { await actions.loadSubscription(info.id, account: model.watchAccount) }
+                }.task(id: info.id) { await actions.loadSubscription(info.id, model: model) }
                 if !browser.latest.isEmpty {
                     Text("Latest videos").font(.title3.bold()).padding(.top, 10)
                     ScrollView(.horizontal) {
@@ -244,8 +280,8 @@ struct WatchSearchResults: View {
     }
 
     private func label(_ video: WatchVideo) -> some View {
-        let stats = [video.creator ?? video.handle, video.views.map { "\(WatchFormat.compact($0)) views" },
-                     WatchFormat.age(video.publishedAt)].compactMap { $0 }.joined(separator: "  ·  ")
+        let stats = [video.creator ?? video.handle, video.viewLabel.map { "\($0) views" },
+                     video.ageLabel].compactMap { $0 }.joined(separator: "  ·  ")
         return Button { play(video) } label: {
             VStack(alignment: .leading, spacing: 5) {
                 Text(video.title).font(wide ? .headline : .subheadline.weight(.semibold)).lineLimit(3)
@@ -256,7 +292,7 @@ struct WatchSearchResults: View {
     }
 
     private func poster(_ video: WatchVideo, width: CGFloat) -> some View {
-        let record = library.record(video.id)
+        let record = library.playbackRecord(video.id)
         return Button { play(video) } label: {
             WatchArtwork(video: video, fixture: fixture)
                 .frame(width: width, height: width * 9 / 16)

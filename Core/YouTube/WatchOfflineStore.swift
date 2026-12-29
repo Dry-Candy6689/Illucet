@@ -1,21 +1,33 @@
 import Foundation
 
 struct WatchOfflineOptions: Codable, Equatable, Sendable {
-    static let counts = [0, 10, 25, 50, 100]
-    static let depths = [0, 1, 3, 5]
-    var thumbnail = true
-    var description = true
-    var top = 25
-    var replies = 3
-    var includeDislikes = false
-    var valid: Bool { Self.counts.contains(top) && Self.depths.contains(replies) }
+    // Keep the original wire format so already admitted jobs finish with
+    // exactly the choices they had when the user tapped Download.
+    let thumbnail: Bool
+    let description: Bool
+    let top: Int
+    let replies: Int
+
+    init(includeDetails: Bool = true) {
+        thumbnail = true
+        description = includeDetails
+        top = includeDetails ? 35 : 0
+        replies = includeDetails ? 5 : 0
+    }
+
+    // Don't opt someone who disabled descriptions or comments back in.
+    var includeDetails: Bool { description && top > 0 }
+    var valid: Bool { Self.supports(top: top, replies: replies) }
+    static func supports(top: Int, replies: Int) -> Bool {
+        if top == 35 { return replies == 5 }
+        return [0, 10, 25, 50, 100].contains(top) && [0, 1, 3, 5].contains(replies)
+    }
 }
 
 /// Public text and an image only. Never serialize a stream, account, request or media URL.
 struct WatchOfflineSnapshot: Codable, Sendable {
     let videoID: String
     let likes: Int64?
-    let dislikes: Int64?
     let publishedAt: String?
     let artwork: Data?
     let description: String?
@@ -23,14 +35,13 @@ struct WatchOfflineSnapshot: Codable, Sendable {
     let requested: Int
     let commentsAvailable: Bool
 
-    init(videoID: String, options: WatchOfflineOptions, page: WatchDetails?, artwork: Data?, dislikes: Int64? = nil) {
+    init(videoID: String, options: WatchOfflineOptions, page: WatchDetails?, artwork: Data?) {
         self.videoID = videoID
         self.artwork = options.thumbnail ? artwork : nil
         requested = options.top
         let matched = page?.video.id == videoID ? page : nil
         likes = matched?.likes
         publishedAt = matched?.video.publishedAt
-        self.dislikes = options.includeDislikes ? dislikes : nil
         description = options.description ? matched?.description : nil
         commentsAvailable = matched?.commentsAvailable == true
         var result = [WatchComment]()
@@ -81,6 +92,18 @@ actor WatchOfflineStore {
         return value
     }
 
+    // Older versions attached an offline snapshot to a regular export. A
+    // matching filename alone is insufficient authority to delete that export.
+    func hasSnapshot(for record: HistoryRecord) -> Bool {
+        struct Identity: Decodable { let videoID: String }
+        for url in [file(record.jobID), file(record.jobID, pending: true)] {
+            if let data = try? Data(contentsOf: url, options: .mappedIfSafe),
+               let identity = try? JSONDecoder().decode(Identity.self, from: data),
+               identity.videoID == record.videoID { return true }
+        }
+        return false
+    }
+
     func remove(_ ids: [UUID]) {
         for id in ids {
             try? FileManager.default.removeItem(at: file(id, pending: true))
@@ -88,19 +111,29 @@ actor WatchOfflineStore {
         }
     }
 
-    func reconcile(records: [HistoryRecord], active: Set<UUID>) -> [HistoryRecord] {
+    func reconcile(records: [HistoryRecord], active: Set<UUID>) -> (pending: [HistoryRecord], legacy: Set<UUID>) {
         let files = (try? FileManager.default.contentsOfDirectory(at: folder, includingPropertiesForKeys: nil)) ?? []
         let keep = Set(records.map(\.jobID)).union(active)
         var pending = Set<UUID>()
+        var owned = Set<UUID>()
         for url in files where ["json", "pending"].contains(url.pathExtension) {
             guard let id = UUID(uuidString: url.deletingPathExtension().lastPathComponent) else { continue }
             if !keep.contains(id) { try? FileManager.default.removeItem(at: url) }
-            else if url.pathExtension == "pending" { pending.insert(id) }
+            else {
+                owned.insert(id)
+                if url.pathExtension == "pending" { pending.insert(id) }
+            }
         }
-        return records.filter { pending.contains($0.jobID) && $0.status == .completed }
+        // Builds before separate destinations attached these snapshots to the
+        // original Illucet export. Keep them playable without moving or deleting it.
+        let legacy = Set(records.compactMap {
+            !$0.isFlowDownload && owned.contains($0.jobID) && hasSnapshot(for: $0) ? $0.jobID : nil
+        })
+        return (records.filter { pending.contains($0.jobID) && $0.status == .completed }, legacy)
     }
 
-    func capture(_ record: HistoryRecord, runtime: RuntimeEnvironment, estimates: Bool,
+    func capture(_ record: HistoryRecord,
+                 detailsForID: @Sendable (String, Int, Int) async throws -> WatchDetails,
                  artworkForID: @Sendable (String) async -> Data?) async -> Bool {
         let id = record.jobID
         let marker = file(id, pending: true)
@@ -111,10 +144,12 @@ actor WatchOfflineStore {
         defer { fetching.remove(id) }
         let options = request.options
         let artwork = options.thumbnail ? await artworkForID(record.videoID) : nil
-        let dislikes = options.includeDislikes && estimates ? await WatchDislikes.shared.count(record.videoID) : nil
-        let page = try? await runtime.watchOfflineDetails(for: record.videoID, top: options.top, replies: options.replies)
         guard !Task.isCancelled, (try? Data(contentsOf: marker)) == data else { return false }
-        let value = WatchOfflineSnapshot(videoID: record.videoID, options: options, page: page, artwork: artwork, dislikes: dislikes)
+        let page = options.description || options.top > 0
+            ? try? await detailsForID(record.videoID, options.top, options.replies)
+            : nil
+        guard !Task.isCancelled, (try? Data(contentsOf: marker)) == data else { return false }
+        let value = WatchOfflineSnapshot(videoID: record.videoID, options: options, page: page, artwork: artwork)
         do {
             try JSONEncoder().encode(value).write(to: file(id), options: .atomic)
             try FileManager.default.removeItem(at: marker)

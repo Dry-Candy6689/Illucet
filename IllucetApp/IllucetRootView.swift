@@ -5,14 +5,16 @@ import UniformTypeIdentifiers
 struct IllucetRootView: View {
     @Environment(\.illucetPalette) private var theme
     @EnvironmentObject private var model: IllucetAppModel
-    @StateObject private var pip = PipCoordinator()
-    @Environment(\.scenePhase) private var pipScenePhase
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var keyboardVisible = false
     @State private var fullScreenMovie = false
     @State private var floatingBarHeight: CGFloat = 83
-    @State private var coveredTab: AppTab = .download
-    @StateObject private var watchBrowser = WatchBrowser()
+    // Only a tap in the main tab bar gives Flow a launcher to expand from.
+    // A restored start page or notification has no underlying selection.
+    @State private var coveredTab: AppTab?
+    @State private var mountedMainTabs = false
+    @State private var carryingMovie = false
+    private var watchBrowser: WatchBrowser { model.watchSessions.current.browser }
     private var watching: Bool { model.selectedTab == .watch }
     private var usesFloatingBar: Bool { UIDevice.current.userInterfaceIdiom == .phone }
     private var visibleBarHeight: CGFloat { usesFloatingBar && !keyboardVisible ? floatingBarHeight : 0 }
@@ -44,46 +46,25 @@ struct IllucetRootView: View {
     private var mainContent: some View {
         workspace
         .modifier(UploadDropTarget(uploads: model.uploads))
-        .allowsHitTesting(!pip.isLeaving)
-        .overlay {
-            theme.background
-                .opacity(pip.exitCoverOpacity)
-                .ignoresSafeArea()
-                .allowsHitTesting(false)
-                .accessibilityHidden(true)
+        .onChange(of: model.selectedTab) { _, tab in
+            if tab != .watch { coveredTab = nil }
         }
-        .overlayPreferenceValue(PipAnchorKey.self) { anchors in
-            PipPresentation(pip: pip, anchors: anchors)
-        }
-        .task {
-            pip.attach(model, active: pipScenePhase == .active,
-                fastText: ProcessInfo.processInfo.arguments.contains("--pip-fast-text") && _isDebugAssertConfiguration(),
-                reduceMotion: reduceMotion)
-        }
-        .onChange(of: pipScenePhase) { _, phase in pip.setActive(phase == .active) }
-        .onChange(of: reduceMotion) { _, value in pip.reduceMotion = value }
-        .onDisappear { if !pip.isLeaving { pip.detach() } }
-        .onChange(of: model.presentsOnboarding) { _, shown in if shown { pip.startGuide() } }
-        .onChange(of: model.replaysPipGuide) { _, shown in if shown { pip.startGuide() } }
-        .onChange(of: model.jobs) { _, _ in pip.observeJobs() }
-        .onChange(of: model.foregroundDownloadCompletions) { _, _ in pip.receiveDownloadCompletions() }
-        .onChange(of: model.selectedTab) { _, _ in pip.pageChanged() }
-        .onChange(of: model.settings.pipPreferences) { _, _ in pip.preferencesChanged() }
-        .onChange(of: model.settings.experience) { _, _ in pip.preferencesChanged() }
-        .onChange(of: model.settings.hasNotificationEventsEnabled) { _, _ in pip.preferencesChanged() }
-        .onChange(of: model.notificationsAuthorized) { _, _ in pip.preferencesChanged() }
         .onChange(of: model.presentsPastePermissionTip) { _, shown in
             if shown {
-                pip.dismissBubble()
                 UIApplication.shared.sendAction(#selector(UIResponder.resignFirstResponder), to: nil, from: nil, for: nil)
             }
         }
-        .onChange(of: model.URLText) { _, _ in pip.activityChanged(); pip.dismissBubble() }
-        .onReceive(NotificationCenter.default.publisher(for: UIResponder.keyboardWillShowNotification)) { _ in
-            pip.keyboardChanged(true)
+        .onReceive(NotificationCenter.default.publisher(for: UIResponder.keyboardWillShowNotification)) { info in
+            let frame = info.userInfo?[UIResponder.keyboardFrameEndUserInfoKey] as? CGRect
+            updateKeyboard(visible: Self.keyboardCoversContent(frame))
         }
         .onReceive(NotificationCenter.default.publisher(for: UIResponder.keyboardWillHideNotification)) { _ in
-            pip.keyboardChanged(false)
+            updateKeyboard(visible: false)
+        }
+        .sheet(isPresented: $model.presentsUpload) {
+            UploadPage(uploads: model.uploads)
+                .modifier(UploadDropTarget(uploads: model.uploads))
+                .accessibilityIdentifier("tab.upload")
         }
         .sheet(isPresented: $model.presentsMetadata) {
             if let metadata = model.analyzedMetadata {
@@ -233,14 +214,21 @@ struct IllucetRootView: View {
 
     private var workspace: some View {
         ZStack {
-            mainTabs
-                .allowsHitTesting(!watching)
-                .accessibilityHidden(watching)
-                .scaleEffect(watching && !reduceMotion ? 0.96 : 1)
-                .opacity(watching ? 0 : 1)
-            if watching {
-                WatchView(account: model.watchAccount, browser: watchBrowser)
+            // A direct Flow launch needs no hidden Download view. Once visited,
+            // keep the tabs mounted to preserve navigation and unfinished edits.
+            if !watching || mountedMainTabs {
+                mainTabs
+                    .onAppear { mountedMainTabs = true }
+                    .allowsHitTesting(!watching)
+                    .accessibilityHidden(watching)
+                    .scaleEffect(watching && !reduceMotion ? 0.96 : 1)
+                    .opacity(watching ? 0 : 1)
+            }
+            if watching || carryingMovie {
+                WatchView(account: model.watchAccount, browser: watchBrowser, carryingMovie: $carryingMovie,
+                          launcherTab: coveredTab)
                     .environmentObject(model.watchLibrary)
+                    .id(ObjectIdentifier(model.watchSessions.current))
                     .environmentObject(model.watchBreaks)
                     .defaultAppStorage(model.watchPreferences)
                     .environment(\.illucetFloatingBarHeight, keyboardVisible ? 0 : floatingBarHeight)
@@ -254,8 +242,17 @@ struct IllucetRootView: View {
         }
         .background(theme.background.ignoresSafeArea())
         .animation(reduceMotion ? .easeOut(duration: 0.14) : .smooth(duration: watching ? 0.35 : 0.28), value: watching)
-        .onReceive(NotificationCenter.default.publisher(for: UIResponder.keyboardWillShowNotification)) { _ in keyboardVisible = true }
-        .onReceive(NotificationCenter.default.publisher(for: UIResponder.keyboardWillHideNotification)) { _ in keyboardVisible = false }
+    }
+
+    // Folding or rotating can post a show notification with no keyboard.
+    static func keyboardCoversContent(_ frame: CGRect?) -> Bool {
+        guard let frame else { return false }
+        return !frame.isEmpty && !frame.isInfinite
+    }
+
+    private func updateKeyboard(visible: Bool) {
+        guard visible != keyboardVisible else { return }
+        keyboardVisible = visible
     }
 
     private func selectWorkspace(_ tab: AppTab) {
@@ -266,7 +263,7 @@ struct IllucetRootView: View {
     private var mainTabs: some View {
         // Watch presents above the adaptive shell, so its own bar also
         // replaces an expanded iPad sidebar. Keep the other tabs mounted.
-        TabView(selection: Binding(get: { watching ? coveredTab : model.selectedTab.root }, set: selectWorkspace)) {
+        TabView(selection: Binding(get: { watching ? (coveredTab ?? .download) : model.selectedTab.root }, set: selectWorkspace)) {
             if !usesFloatingBar {
                 Tab(value: AppTab.watch) {
                     IllucetBackground()
@@ -277,11 +274,6 @@ struct IllucetRootView: View {
                         Image(systemName: AppTab.watch.systemImage)
                     }
                 }
-            }
-            Tab("Upload", systemImage: AppTab.upload.systemImage, value: AppTab.upload) {
-                UploadView(uploads: model.uploads, account: model.uploads.account)
-                    .toolbar(usesFloatingBar ? .hidden : .automatic, for: .tabBar)
-                    .accessibilityIdentifier("tab.upload")
             }
             Tab("Download", systemImage: AppTab.download.systemImage, value: AppTab.download) {
                 DownloadView()
@@ -315,7 +307,7 @@ struct IllucetRootView: View {
     private var floatingBar: some View {
         if usesFloatingBar && !keyboardVisible && !watching {
             IllucetFloatingTabBar(items: AppTab.navigation, selected: model.selectedTab.root, prominent: .download,
-                                  settingsAnchor: .settings, badge: model.queueTabBadge, select: selectWorkspace)
+                                  badge: model.queueTabBadge, select: selectWorkspace)
                 .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { floatingBarHeight = $0 }
         }
     }

@@ -22,12 +22,20 @@ private struct Selection {
     let id = UUID()
     let options: UploadOptions
     let channel: String?
+    let quickGrant: UUID?
+
+    @MainActor func canSend(with uploads: UploadCoordinator) -> Bool {
+        let owner = uploads.publishingAccount
+        return quickGrant != nil && quickGrant == owner.authorizationID && uploads.willSendImmediately
+            && uploads.options == options && channel == owner.channel?.id
+    }
 }
 
 extension UploadCoordinator {
     private func beginImport() -> Selection? {
         guard canImport else { return nil }
-        let selection = Selection(options: options, channel: account.channel?.id)
+        let selection = Selection(options: options, channel: publishingAccount.channel?.id,
+                                  quickGrant: willSendImmediately ? publishingAccount.authorizationID : nil)
         importID = selection.id
         beginVideoWork(selection.id, extended: willSendImmediately) { [weak self] in
             guard let self, self.importID == selection.id else { return }
@@ -95,11 +103,10 @@ extension UploadCoordinator {
         let source = try await files.inspect(copy)
         guard selection.id == importID else { files.remove(copy.id); return }
         let candidate = UploadDraft(source: source, title: copy.title, options: selection.options)
-        if willSendImmediately, options == selection.options, let channelID = selection.channel,
-           channelID == account.channel?.id {
+        if let channelID = selection.channel, selection.canSend(with: self) {
             if candidate.options.notify { await requestUploadAlertsIfNeeded() }
             guard selection.id == importID else { files.remove(copy.id); return }
-            if options == selection.options, channelID == account.channel?.id {
+            if selection.canSend(with: self) {
                 do {
                     try submit(candidate, channelID: channelID)
                     endVideoWork(selection.id, success: true)
@@ -129,7 +136,9 @@ extension UploadCoordinator {
 
     func confirm(_ draft: UploadDraft, channelID: String) async throws {
         guard self.draft?.id == draft.id else { throw UploadIssue.source }
+        let grant = publishingAccount.authorizationID
         if draft.options.notify { await requestUploadAlertsIfNeeded() }
+        guard grant != nil, grant == publishingAccount.authorizationID else { throw YouTubeError.channelChanged }
         guard self.draft?.id == draft.id else { throw UploadIssue.source }
         try submit(draft, channelID: channelID)
     }
@@ -158,12 +167,12 @@ struct UploadDropTarget: ViewModifier {
             }
             #endif
             .overlay(alignment: .top) {
-                if model.selectedTab != .upload, !active, let id = uploads.foregroundNotice,
+                if !model.presentsUpload, !model.watchSessions.current.incognito, !active, let id = uploads.foregroundNotice,
                    let job = uploads.jobs.first(where: { $0.id == id }) {
                     HStack(spacing: 12) {
                         Button {
                             uploads.focus = id
-                            model.selectTab(.upload)
+                            model.presentsUpload = true
                         } label: {
                             let ok = job.state.uploaded && job.issue == nil
                             Label(ok ? "Upload complete" : "Check upload",
@@ -188,8 +197,8 @@ struct UploadDropTarget: ViewModifier {
                 do { try await Task.sleep(for: .seconds(6)) } catch { return }
                 if uploads.foregroundNotice == id { uploads.foregroundNotice = nil }
             }
-            .onChange(of: model.selectedTab) { _, tab in
-                if tab == .upload { uploads.foregroundNotice = nil }
+            .onChange(of: model.presentsUpload) { _, shown in
+                if shown { uploads.foregroundNotice = nil }
             }
             .onDrop(of: [.movie], delegate: MovieDropDelegate(
                 active: $active, model: model, uploads: uploads
@@ -217,7 +226,11 @@ struct UploadDropTarget: ViewModifier {
 }
 
 extension UploadCoordinator {
-    var willSendImmediately: Bool { options.quickUpload && options.privacy != .everyone && account.channel != nil }
+    var willSendImmediately: Bool {
+        let owner = publishingAccount
+        return quickUploadEnabled && options.privacy != .everyone && owner.channel != nil
+            && !owner.connecting && !owner.storageFailed
+    }
 }
 
 @MainActor
@@ -226,7 +239,7 @@ private struct MovieDropDelegate: DropDelegate {
     let model: IllucetAppModel
     let uploads: UploadCoordinator
     func validateDrop(info: DropInfo) -> Bool {
-        !model.presentsOnboarding && uploads.canImport && info.hasItemsConforming(to: [.movie])
+        !model.watchSessions.current.incognito && uploads.canImport && info.hasItemsConforming(to: [.movie])
     }
     func dropEntered(info: DropInfo) { active = true }
     func dropExited(info: DropInfo) { active = false }
@@ -235,7 +248,7 @@ private struct MovieDropDelegate: DropDelegate {
         active = false
         let items = info.itemProviders(for: [.movie])
         guard validateDrop(info: info) else { return false }
-        model.selectTab(.upload)
+        model.presentsUpload = true
         guard items.count == 1, let item = items.first else {
             uploads.issue = .selectOne
             return false

@@ -19,6 +19,8 @@ from pathlib import Path
 RULES = {
     "private key": re.compile(rb"-----BEGIN (?:RSA |EC |OPENSSH |DSA |ENCRYPTED )?PRIVATE KEY-----"),
     "access token": re.compile(rb"(?:gh[pousr]_[A-Za-z0-9]{25,}|github_pat_[A-Za-z0-9_]{30,}|AKIA[A-Z0-9]{16}|AIza[A-Za-z0-9_-]{30,}|xox[baprs]-[A-Za-z0-9-]{20,})"),
+    # Xcode embeds the simulated application identifier in both Mach-O files.
+    "developer App ID prefix": re.compile(rb"<key>application-identifier</key>\s*<string>(?!0000000000\.)[A-Z0-9]{10}\."),
     # Reserved fixture names and GitHub's public runner identity are not people.
     "personal home path": re.compile(rb"(?<![A-Za-z0-9:/])/(?:Users|home)/(?!test/|example/|runner/)[A-Za-z0-9_.-]+/"),
 }
@@ -49,6 +51,17 @@ def inspect_bytes(label: str, data: bytes, forbidden: list[str], allowlist: dict
 
 def inspect_payload(label: str, data: bytes, forbidden: list[str], allowlist: dict | None = None) -> list[str]:
     issues = inspect_bytes(label, data, forbidden, allowlist)
+    if label.endswith(("Illucet.app/Illucet", "IllucetLiveActivity.appex/IllucetLiveActivity")):
+        # A release build without postprocessing still carries the linker's
+        # absolute object-file and Swift module paths, even with prefix maps.
+        if b"/Intermediates.noindex/" in data or b"/Objects-normal/" in data:
+            issues.append(f"{label}: local linker paths in release executable")
+    if label.endswith("Illucet.app/Illucet"):
+        # Check the shipped executable, not the Debug implementation or tests.
+        for marker in ("watch.playbackLog.v1", "Playback log", "YouTubeKit", "watch.settings.playbackLog"):
+            if any(marker.encode(encoding) in data for encoding in ("utf-8", "utf-16-le", "utf-16-be")):
+                issues.append(f"{label}: internal feature in release executable")
+                break
     # Inspect actual bundled distribution metadata, including nested runtimes.
     # Source archives may legitimately contain multiple license texts; those
     # texts alone do not establish which code is linked into the application.

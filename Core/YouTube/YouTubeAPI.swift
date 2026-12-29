@@ -95,7 +95,9 @@ struct YouTubeReply: Sendable {
 
 struct YouTubeAPI: Sendable {
     let send: @Sendable (URLRequest) async throws -> YouTubeReply
-    static let live: Self = {
+    static let live = isolated(maximumBytes: 2_000_000)
+
+    static func isolated(maximumBytes: Int) -> Self {
         let config = URLSessionConfiguration.ephemeral
         config.urlCache = nil
         config.httpCookieStorage = nil
@@ -108,10 +110,10 @@ struct YouTubeAPI: Sendable {
             do {
                 let (bytes, response) = try await session.bytes(for: request)
                 guard let http = response as? HTTPURLResponse, http.url == request.url,
-                      response.expectedContentLength <= 2_000_000 else { throw YouTubeError.invalidResponse }
+                      response.expectedContentLength <= maximumBytes else { throw YouTubeError.invalidResponse }
                 var data = Data()
                 for try await byte in bytes {
-                    guard data.count < 2_000_000 else { throw YouTubeError.invalidResponse }
+                    guard data.count < maximumBytes else { throw YouTubeError.invalidResponse }
                     data.append(byte)
                 }
                 return YouTubeReply(response: http, data: data)
@@ -121,7 +123,7 @@ struct YouTubeAPI: Sendable {
                 throw YouTubeError.unavailable
             }
         }
-    }()
+    }
 
     func resourceRequest(_ resource: String, _ items: [String: String], token: String) throws -> URLRequest {
         var components = URLComponents()
@@ -135,8 +137,11 @@ struct YouTubeAPI: Sendable {
         return request
     }
 
-    func list<T: Decodable>(_ type: T.Type, _ resource: String, _ items: [String: String], token: String) async throws -> T {
-        try await send(resourceRequest(resource, items, token: token)).decode(type)
+    func list<T: Decodable>(_ type: T.Type, _ resource: String, _ items: [String: String], token: String,
+                            timeout: TimeInterval? = nil) async throws -> T {
+        var request = try resourceRequest(resource, items, token: token)
+        if let timeout { request.timeoutInterval = timeout }
+        return try await send(request).decode(type)
     }
 
     func channel(token: String) async throws -> YouTubeChannel {

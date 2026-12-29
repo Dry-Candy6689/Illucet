@@ -930,7 +930,9 @@ enum MediaOutputVerifier {
             }
         }
         var metadata: [String: String] = [:]
-        for stream in probe.streams {
+        // Ogg stores the track tags on the audio stream. The attached
+        // picture's own title and "Cover (front)" comment describe the image.
+        for stream in probe.streams where !stream.disposition.attachedPicture {
             for (key, value) in stream.metadata {
                 metadata[key.lowercased()] = value
             }

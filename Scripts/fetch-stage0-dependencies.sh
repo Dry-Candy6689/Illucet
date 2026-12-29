@@ -14,8 +14,10 @@ FETCH_MODE="all"
 
 if [[ "${1:-}" == "--python-packages-only" && "$#" -eq 1 ]]; then
     FETCH_MODE="python-packages-only"
+elif [[ "${1:-}" == "--cpython-only" && "$#" -eq 1 ]]; then
+    FETCH_MODE="cpython-only"
 elif [[ "$#" -ne 0 ]]; then
-    echo "Usage: $0 [--python-packages-only]" >&2
+    echo "Usage: $0 [--python-packages-only | --cpython-only]" >&2
     exit 64
 fi
 
@@ -83,11 +85,12 @@ fetch_pypi_wheel() {
     echo "Verified ${filename}"
 }
 
-if [[ "${FETCH_MODE}" == "all" ]]; then
+if [[ "${FETCH_MODE}" != "python-packages-only" ]]; then
     fetch_https \
         "${CPYTHON_URL}" \
         "${DOWNLOAD_DIR}/${CPYTHON_ARCHIVE}" \
         "${CPYTHON_SHA256}"
+    if [[ "${FETCH_MODE}" == "cpython-only" ]]; then exit 0; fi
 fi
 
 fetch_pypi_wheel \

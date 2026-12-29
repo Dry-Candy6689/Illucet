@@ -127,9 +127,11 @@ final class NetworkPathMonitorService:
         continuation.finish()
     }
 
-    func currentSnapshot() async -> NetworkPathSnapshot {
-        lock.withLock { current }
-    }
+    /// Synchronous read of the last delivered path for the first UI frame.
+    /// An unknown route stays unavailable until NWPathMonitor reports it.
+    var latest: NetworkPathSnapshot { lock.withLock { current } }
+
+    func currentSnapshot() async -> NetworkPathSnapshot { latest }
 
     private func receive(_ path: NWPath) {
         let snapshot = Self.snapshot(path)

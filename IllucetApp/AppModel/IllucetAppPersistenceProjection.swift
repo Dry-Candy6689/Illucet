@@ -53,11 +53,6 @@ struct IllucetAppPersistedState: Equatable, Sendable {
             }
             restored.firstRunState.migratedNightlyUpdateDefault = true
         }
-        if !restored.settings.pipPreferences.enabled, restored.firstRunState.pip?.disableConfirmed == nil {
-            var local = restored.firstRunState.pip ?? .init()
-            local.disableConfirmed = true
-            restored.firstRunState.pip = local
-        }
         return restored
     }
 

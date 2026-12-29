@@ -1,16 +1,17 @@
 # Known limitations
 
-- [YouTube Upload and Flow](YouTube.md) use optional, independent Google
-  OAuth clients. Upload needs a channel and quota. Public and unlisted link
+- [YouTube Upload and Flow](YouTube.md) can share Google access when YouTube actions are enabled.
+  Upload needs a channel and quota. Public and unlisted link
   previews can lag while YouTube processes a video. Force-quitting cancels
   background transfers. A partially uploaded movie and its retry suffix may
   need up to two local copies until the upload finishes.
 - Native playback depends on an available compatible public stream. Resolution
-  and captions vary. An unsupported source can open in the official embedded
-  player, with YouTube's controls and restrictions. Picture in Picture and
+  and captions vary. For long videos you can switch to the YouTube player
+  manually. Shorts offer a link to open YouTube. Picture in Picture and
   background listening are for native long-form playback only. Some videos
-  require opening YouTube. For you is a local mix. Google Home, watch progress and recommendation
-  feedback do not sync. The Shorts and channel filters need positive identification.
+  require opening YouTube. If the YouTube player stalls, choose **Back to Illucet player**.
+- Flow builds **For you** on your device. Your YouTube Home feed, watch progress
+  and recommendation feedback do not sync. The Shorts and channel filters need positive identification.
   Comments are a bounded public sample. Posting a top-level comment needs Flow sign-in with actions enabled. Use YouTube to write replies.
   YouTube account actions need a separate optional permission. Ratings are personal.
 
@@ -51,6 +52,8 @@
 - HLS supports bounded VOD and ordinary manifest-supplied identity AES-128. DRM, SAMPLE-AES, session keys, encrypted byte ranges and ongoing live recording are unsupported. Expiry refresh remains bounded and preserves the exact selected source.
 - Extractor Python-package updates activate at the next process launch after compatibility checks. Native runtime updates require a new app build.
 - Supported codec/container/Photos combinations are bounded. Arbitrary encoders and HDR-to-SDR transforms are unavailable. Player apps choose whether to display embedded covers; video covers currently require MP4.
+- **Best audio** copies the highest-ranked supported audio-only stream, falling back to a combined source if needed. The ranking comes from the extractor when available, then bitrate. The stock preset leaves cover art off.
+- In **Audio Only**, choose **Embed as cover art** for one file. You can crop the cover to a square. AAC and ALAC use M4A, MP3 and FLAC keep their formats, and WebM Opus or Vorbis audio moves into an Ogg file (`.opus` or `.ogg`) without re-encoding. Some players don’t show Ogg covers. **Embed cover + save image** also writes the full thumbnail as a separate file.
 - Authenticated public-media extraction is covered separately from account-only media. Account-only access, alternate sideloading signatures and broad device/OS combinations need their own verification.
 - Simulator tests do not prove physical-device scheduling, Photos/provider behavior, energy usage or throughput. Background completion is best effort.
 

@@ -256,8 +256,8 @@ struct AccountSignInView: View {
                 Text("Sign in below, then save this session on your device.")
                     .font(.caption).foregroundStyle(.secondary)
                 Text(session.location).font(.caption)
-                if session.status.hasPrefix("Page could not load") {
-                    Text(session.status).font(.caption).foregroundStyle(.secondary)
+                if let issue = session.issue {
+                    Text(issue.message).font(.caption).foregroundStyle(.secondary)
                 }
                 if let failure { Text(failure).font(.caption).foregroundStyle(.red) }
                 YouTubeSignInBrowser(session: session).id(ObjectIdentifier(session.webView))

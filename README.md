@@ -7,7 +7,7 @@
 
 Download media on iPhone and iPad, watch YouTube in **Illucet Flow** and share large videos by link.
 
-**[Download 1.5.0](https://github.com/Dry-Candy6689/Illucet/releases/download/v1.5.0/Illucet.ipa)** · [What's new and checksums](https://github.com/Dry-Candy6689/Illucet/releases/tag/v1.5.0) · [Previous version 1.1.0](https://github.com/Dry-Candy6689/Illucet/releases/download/v1.1.0/Illucet.ipa)
+**[Download 1.6.0](https://github.com/Dry-Candy6689/Illucet/releases/download/v1.6.0/Illucet.ipa)** · [What's new and checksums](https://github.com/Dry-Candy6689/Illucet/releases/tag/v1.6.0) · [Previous version 1.5.0](https://github.com/Dry-Candy6689/Illucet/releases/download/v1.5.0/Illucet.ipa)
 
 Requires iOS or iPadOS 26 or later. Both IPAs are unsigned. [Signing and installation](docs/Signing.md)
 
@@ -19,22 +19,22 @@ Open **Sources → +** in either store and paste this [source URL](https://githu
 https://github.com/Dry-Candy6689/Illucet/releases/latest/download/illucet-source.json
 ```
 
-Already using the source? Refresh it to get the update.
+Refresh an existing source to update. In 1.6, press and hold the Illucet icon and choose **Save history and preferences** to back up your settings and Flow history before reinstalling.
 
 <p>
-  <a href="docs/screenshots/1.5/iphone-download.png"><img src="docs/screenshots/1.5/iphone-download.png" alt="Download a link or import a list" width="24%"></a>
-  <a href="docs/screenshots/1.5/iphone-flow.png"><img src="docs/screenshots/1.5/iphone-flow.png" alt="Flow home feed with an inline preview and captions" width="24%"></a>
-  <a href="docs/screenshots/1.5/iphone-player.png"><img src="docs/screenshots/1.5/iphone-player.png" alt="Flow player with the channel, comments and recommendations" width="24%"></a>
-  <a href="docs/screenshots/1.5/iphone-upload.png"><img src="docs/screenshots/1.5/iphone-upload.png" alt="Upload a video from Photos or Files with Unlisted selected" width="24%"></a>
+  <a href="docs/screenshots/1.6/iphone-download.png"><img src="docs/screenshots/1.6/iphone-download.png" alt="Download a link or import a list" width="24%"></a>
+  <a href="docs/screenshots/1.6/iphone-flow.png"><img src="docs/screenshots/1.6/iphone-flow.png" alt="Flow home feed with video thumbnails, channel details and quick actions" width="24%"></a>
+  <a href="docs/screenshots/1.6/iphone-player.png"><img src="docs/screenshots/1.6/iphone-player.png" alt="Flow player with the channel, comments and recommendations" width="24%"></a>
+  <a href="docs/screenshots/1.6/iphone-upload.png"><img src="docs/screenshots/1.6/iphone-upload.png" alt="Upload a video from Photos or Files" width="24%"></a>
 </p>
 
 ## Download
 
-Save videos, audio, subtitles and images to Illucet, Files or Photos. Queue a list of links, trim a clip or convert a file. Processing happens on your device.
+Save videos, audio, subtitles and images to Illucet, Files or Photos. Queue a list of links, trim a clip, convert a file or embed the thumbnail as cover art in an audio file. Processing happens on your device.
 
 ## Illucet Flow
 
-Watch YouTube videos and Shorts, read comments and save videos offline. No account needed.
+Watch videos and Shorts, read comments and save videos offline without an account. Pinch to zoom up to 8× or swipe down to keep watching while you browse. Manage offline videos in **You → Downloads**.
 
 [Sign in](docs/YouTube.md) for subscriptions and YouTube playlists. You can also give Flow permission to like videos and post comments. You’ll need a Google Cloud project, and account features use its API quota.
 
@@ -42,11 +42,11 @@ Flow has its own recommendations. History and the queue stay on your device. [Se
 
 ## Upload
 
-I added Upload so I could share recordings that were too big for Discord’s free attachment limit. Upload to your YouTube channel and send the link.
+Share a large video by uploading it to your YouTube channel and sending the link.
 
 Videos default to **Unlisted**. [Anyone with the link can watch and reshare it](https://support.google.com/youtube/answer/157177).
 
-Download, Flow and Upload have separate sign-ins.
+Open **Settings → YouTube Upload** or turn on **Show Upload button** in Flow’s Feed settings. Upload can use Flow’s Google account when YouTube actions are enabled.
 
 <details>
 <summary>Build from source</summary>

@@ -23,7 +23,12 @@ struct WatchListsView: View {
     var body: some View {
         NavigationStack {
             List {
-                if queue { queueRows } else { localLists; remoteLists }
+                if queue {
+                    queueRows
+                } else {
+                    localLists
+                    if !library.incognito { remoteLists }
+                }
                 if let failure { Text(failure).foregroundStyle(IllucetTheme.danger) }
             }
             .navigationTitle(queue ? "Play queue" : adding != nil ? "Add to playlist" : "Playlists")
@@ -48,17 +53,30 @@ struct WatchListsView: View {
             ), titleVisibility: .visible, presenting: deleting) { list in
                 Button("Delete \(list.name)", role: .destructive) { library.deletePlaylist(list.id) }
             } message: { _ in Text("Videos and downloads stay intact.") }
-            .confirmationDialog("Add to this YouTube playlist?", isPresented: Binding(
+            .confirmationDialog("Update this YouTube playlist?", isPresented: Binding(
                 get: { writingTo != nil }, set: { if !$0 { writingTo = nil } }
             ), titleVisibility: .visible, presenting: writingTo) { list in
-                Button("Add to \(list.snippet.title)") { Task { await insert(list) } }
-            } message: { _ in Text("People who can view the playlist may see this video. Check its visibility before adding an unlisted link.") }
+                if let adding {
+                    let included = library.contains(adding.id, in: .youtube(list))
+                    Button(included ? "Remove from \(list.snippet.title)" : "Add to \(list.snippet.title)",
+                           role: included ? .destructive : nil) {
+                        choose(.youtube(list), for: adding, add: !included)
+                    }
+                }
+            } message: { list in
+                if let adding, library.contains(adding.id, in: .youtube(list)) {
+                    Text("This removes the video from the playlist on YouTube.")
+                } else {
+                    Text("People who can view this playlist can see the video. Save will use this playlist until you unsave, choose another playlist or quit Illucet.")
+                }
+            }
             .sheet(isPresented: $connect) { YouTubeConnectionView(account: account, requestingActions: adding != nil) }
             .task(id: account.channel?.id) {
-                remote = []; token = nil
+                remote = []; token = nil; writingTo = nil
                 if !queue, account.channel != nil { await load() }
             }
-            .disabled(loading && writingTo != nil)
+            .disabled(library.engagement.saving)
+            .interactiveDismissDisabled(library.engagement.saving)
         }
     }
 
@@ -81,19 +99,26 @@ struct WatchListsView: View {
                 }.accessibilityIdentifier("watch.playQueue")
                 Button("Clear queue", role: .destructive) { clear = true }
             }
-        } footer: { Text("Only in Illucet. Videos leave this queue when playback starts.") }
+        } footer: { Text(library.incognito ? "This queue clears when you leave Incognito or quit Illucet." :
+                            "Only in Illucet. Videos leave this queue when playback starts.") }
     }
 
     private var localLists: some View {
-        Section("On this device") {
+        Section {
+            if let adding {
+                let included = library.isSaved(adding.id)
+                Button(library.incognito ? "Temporary saves" : "Saved in Illucet", systemImage: included ? "checkmark.circle.fill" : "circle") {
+                    choose(.saved, for: adding, add: !included)
+                }
+                .accessibilityIdentifier("watch.pickSaved")
+            }
             Button("New playlist", systemImage: "plus") { title = ""; create = true }
                 .accessibilityIdentifier("watch.newPlaylist")
             ForEach(library.playlists) { list in
                 if let adding {
                     let included = list.videos.contains { $0.id == adding.id }
                     Button {
-                        library.update(list.id, video: adding, add: !included)
-                        finish(included ? "Removed from \(list.name)" : "Added to \(list.name)")
+                        choose(.local(list.id), for: adding, add: !included)
                     } label: {
                         Label(list.name, systemImage: included ? "checkmark.circle.fill" : "circle")
                     }
@@ -106,6 +131,13 @@ struct WatchListsView: View {
                     .swipeActions { Button("Delete", role: .destructive) { deleting = list } }
                 }
             }
+        } header: { Text(library.incognito ? "In Incognito" : "On this device") }
+        footer: {
+            if library.incognito {
+                Text("These saves and playlists clear when you leave Incognito or quit Illucet.")
+            } else if adding != nil {
+                Text("Save will use your choice until you unsave or quit Illucet. Hold Save to choose a different playlist.")
+            }
         }
     }
 
@@ -113,9 +145,17 @@ struct WatchListsView: View {
         Section {
             if let owner = account.channel {
                 ForEach(remote) { list in
-                    if adding != nil {
-                        Button(list.snippet.title, systemImage: "rectangle.stack") {
+                    if let adding {
+                        let included = library.contains(adding.id, in: .youtube(list))
+                        Button {
                             if account.allowsActions { writingTo = list } else { connect = true }
+                        } label: {
+                            Label {
+                                VStack(alignment: .leading) {
+                                    Text(list.snippet.title)
+                                    Text(list.subtitle).foregroundStyle(.secondary).font(.caption)
+                                }
+                            } icon: { Image(systemName: included ? "checkmark.circle.fill" : "circle") }
                         }.disabled(loading)
                     } else {
                         NavigationLink(list.snippet.title) {
@@ -144,14 +184,16 @@ struct WatchListsView: View {
         } catch { if !Task.isCancelled { failure = (error as? YouTubeError ?? .unavailable).localizedDescription } }
     }
 
-    private func insert(_ list: YouTubePlaylist) async {
-        guard !loading, let adding, let owner = account.channel?.id else { return }
-        loading = true; failure = nil
-        defer { loading = false }
-        do {
-            try await account.addToPlaylist(list, video: adding.id, owner: owner)
-            finish("Added to \(list.snippet.title) on YouTube")
-        } catch { failure = "Couldn’t confirm this addition. Check the playlist on YouTube before trying again." }
+    private func choose(_ destination: WatchSaveDestination, for video: WatchVideo, add: Bool) {
+        failure = nil
+        Task {
+            do {
+                let message = try await library.setSaved(add, video: video, in: destination, account: account)
+                finish(message)
+            } catch {
+                failure = "Couldn’t confirm this change. Check the playlist before trying again."
+            }
+        }
     }
 
     private func finish(_ text: String) {

@@ -4,6 +4,16 @@ import Testing
 
 @MainActor
 struct IllucetStartupRecoveryTests {
+    @Test func onlyTheTabLauncherStartsFlowAtReducedSize() {
+        for reduceMotion in [true, false] {
+            #expect(WatchView.entryScale(from: nil, reduceMotion: reduceMotion) == 1)
+        }
+        for launcher in [AppTab.download, .settings, .history] {
+            #expect(WatchView.entryScale(from: launcher, reduceMotion: false) < 1)
+            #expect(WatchView.entryScale(from: launcher, reduceMotion: true) == 1)
+        }
+    }
+
     @Test func flowKeepsExistingStartPageAndBackupIdentity() throws {
         let data = Data(#""Watch""#.utf8)
         let page = try JSONDecoder().decode(AppStartPage.self, from: data)
@@ -24,7 +34,9 @@ struct IllucetStartupRecoveryTests {
         let model = IllucetAppModel(persistence: persistence, fixtureModeOverride: true)
         defer { stopObservation(model) }
         try await waitForPreparation(model)
-        #expect(model.selectedTab.rawValue == page.rawValue)
+        #expect(model.presentsUpload == (page == .upload))
+        #expect(model.selectedTab == (page == .watch ? .watch : .download))
+        model.presentsUpload = false
         model.selectTab(.history)
         model.settings.startPage = .watch
         await model.persistImmediately()
@@ -33,6 +45,48 @@ struct IllucetStartupRecoveryTests {
         let job = try #require(URL(string: "\(AppIdentity.URLScheme)://job/\(UUID())"))
         model.receiveDeepLink(job)
         #expect(model.selectedTab == .queue)
+    }
+
+    @Test(arguments: [true, false])
+    func tappingAnUpdateOpensSettingsEvenWhenStartingInFlow(cold: Bool) async throws {
+        let root = temporaryRoot()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let persistence = IllucetPersistence(rootURL: root)
+        var snapshot = IllucetSnapshot.empty
+        snapshot.settings.startPage = .watch
+        try await persistence.save(snapshot)
+        let model = IllucetAppModel(persistence: persistence, fixtureModeOverride: true)
+        defer { stopObservation(model) }
+        if !cold {
+            try await waitForPreparation(model)
+            #expect(model.selectedTab == .watch)
+        }
+        // A previously delivered update had an identifier but no userInfo.
+        let tap = IllucetNotificationTarget(identifier: "extractor-update-2026.10.01", userInfo: [:])
+        await tap.open(in: model)
+        try await waitForPreparation(model)
+        #expect(model.selectedTab == .settings)
+        #expect(model.settingsNavigationPath == [.updates])
+        #expect(model.settings.startPage == .watch)
+        #expect(!model.extractorUpdateBusy)
+
+        model.settingsNavigationPath = [.appearance]
+        await tap.open(in: model)
+        await tap.open(in: model)
+        #expect(model.settingsNavigationPath == [.updates])
+    }
+
+    @Test func notificationTargetsPreserveExistingDestinations() {
+        let id = UUID()
+        func target(_ key: String) -> IllucetNotificationTarget {
+            IllucetNotificationTarget(identifier: "other", userInfo: [key: id.uuidString])
+        }
+        #expect(target("flow_entry") == .flow(id))
+        #expect(target("upload_id") == .upload(id))
+        #expect(target("job_id") == .download(jobID: id, requestID: nil))
+        #expect(target("request_id") == .download(jobID: nil, requestID: id))
+        #expect(IllucetNotificationTarget(identifier: "playlist-\(id)", userInfo: [:])
+                == .download(jobID: nil, requestID: nil))
     }
 
     @Test func notificationWinsOverWatchStartPage() async throws {
@@ -44,9 +98,9 @@ struct IllucetStartupRecoveryTests {
         try await persistence.save(snapshot)
         let model = IllucetAppModel(persistence: persistence, fixtureModeOverride: true)
         defer { stopObservation(model) }
-        model.selectedTab = .upload
+        model.presentsUpload = true
         try await waitForPreparation(model)
-        #expect(model.selectedTab == .upload)
+        #expect(model.selectedTab == .download && model.presentsUpload)
         #expect(try JSONDecoder().decode(AppStartPage.self, from: Data(#""Unsupported""#.utf8)) == .download)
     }
 

@@ -22,15 +22,21 @@ final class IllucetAppModel: ObservableObject {
     var downloadReviewID = UUID()
     var completedDownloadReviewID: UUID?
     var downloadSubmissionInFlight: UUID?
+    @Published var presentsUpload = false
+    @Published var backupSceneID: String?
+    @Published var showingBackupShortcut = false
     @Published var selectedTab: AppTab = .download {
-        didSet { if selectedTab == .queue { unseenQueueCompletions.removeAll() } }
+        didSet {
+            if selectedTab == .queue { unseenQueueCompletions.removeAll() }
+            if (selectedTab == .watch) != (oldValue == .watch) {
+                clipboardDraftRevision &+= 1
+            }
+        }
     }
     @Published var queueSelection = InlineSelectionState()
     @Published var historySelection = InlineSelectionState()
     @Published var unseenQueueCompletions: Set<UUID> = []
-    @Published var foregroundDownloadCompletions: [UUID: Date] = [:]
     @Published var settingsNavigationPath: [SettingsDestination] = []
-    @Published var pipNavigationAnchor: PipAnchor?
     @Published var URLText = "" {
         didSet {
             if URLText != oldValue {
@@ -75,8 +81,10 @@ final class IllucetAppModel: ObservableObject {
         SponsorBlockPreviewState = .idle
     @Published var jobs: [DownloadJob] = [] {
         didSet {
-            updateQueueCompletions(previous: Set(oldValue.filter { $0.state == .completed }.map(\.id)),
-                current: Set(jobs.filter { $0.state == .completed }.map(\.id)))
+            flowJobsByVideo = Dictionary(jobs.lazy.filter { $0.isFlowDownload && $0.state != .cancelled }
+                .map { ($0.videoID, $0) }, uniquingKeysWith: { $0.createdAt > $1.createdAt ? $0 : $1 })
+            updateQueueCompletions(previous: Set(oldValue.filter { !$0.isFlowDownload && $0.state == .completed }.map(\.id)),
+                current: Set(jobs.filter { !$0.isFlowDownload && $0.state == .completed }.map(\.id)))
         }
     }
     @Published var batches: [DownloadBatch] = [] {
@@ -90,7 +98,47 @@ final class IllucetAppModel: ObservableObject {
     }
     @Published var packagingBatchIDs: Set<UUID> = []
     @Published var downloadArchive: [DownloadArchiveEntry] = []
-    @Published var history: [HistoryRecord] = []
+    @Published var history: [HistoryRecord] = [] {
+        didSet { indexFlowFiles() }
+    }
+
+    private func indexFlowFiles() {
+        let records = flowDownloadHistory
+        (conflictingFlowFiles, sharedFlowFiles) = flowOutputConflicts(records)
+        if !missingFlowFiles.isEmpty { missingFlowFiles.formIntersection(records.map(\.id)) }
+        indexAvailableFlowFiles()
+    }
+
+    // Populate this cache from the existing Downloads refresh. Rendering a
+    // feed card must never open security scopes or probe files on disk.
+    private(set) var conflictingFlowFiles = Set<UUID>()
+    private(set) var sharedFlowFiles = Set<UUID>()
+    @Published private(set) var missingFlowFiles = Set<UUID>()
+
+    func updateFlowAvailability(records: [HistoryRecord], files: [WatchDownloadFile]) {
+        guard records == flowMediaRecords else { return }
+        let available = Set(files.map(\.recordID))
+        let missing = Set(records.map(\.id)).subtracting(available)
+        if missing != missingFlowFiles {
+            missingFlowFiles = missing
+            indexAvailableFlowFiles()
+        }
+    }
+
+    private func indexAvailableFlowFiles() {
+        flowFilesByVideo = Dictionary(flowMediaRecords.filter { !missingFlowFiles.contains($0.id) }
+            .map { ($0.videoID, $0) }, uniquingKeysWith: {
+                if $0.isFlowDownload != $1.isFlowDownload { return $0.isFlowDownload ? $0 : $1 }
+                return $0.completedAt > $1.completedAt ? $0 : $1
+            })
+    }
+    private(set) var flowJobsByVideo: [String: DownloadJob] = [:]
+    private(set) var flowFilesByVideo: [String: HistoryRecord] = [:]
+    @Published var preparingFlowDownloads: [String: FlowDownloadPreparation] = [:]
+    @Published var stoppingFlowDownloads = Set<UUID>()
+    @Published var legacyFlowDownloads = Set<UUID>() {
+        didSet { indexFlowFiles() }
+    }
     @Published var recentLinks: [RecentLink] = []
     @Published var quickStartPresets = QuickStartPresetLibrary.defaults
     @Published var activeQuickStartPreset: QuickStartPreset?
@@ -119,11 +167,6 @@ final class IllucetAppModel: ObservableObject {
     @Published var exportedDiagnosticURL: URL?
     @Published var startupState: IllucetStartupState = .loading
     var isPreparing: Bool { startupState == .loading }
-    @Published var isRequestingNotificationAuthorization = false
-    @Published var presentsOnboarding = false
-    @Published var replaysPipGuide = false
-    @Published var pipGuideStep: PipGuideStep?
-    var pipGuideOwner: UUID?
     @Published var downloadFocusTarget: DownloadFocusTarget?
     let tabScrollStates = Dictionary(uniqueKeysWithValues: AppTab.allCases.map { ($0, TabScrollState()) })
     var downloadTopRequest: UUID? { tabScrollStates[.download]?.request?.id }
@@ -153,11 +196,12 @@ final class IllucetAppModel: ObservableObject {
     let exporter: ExportManager
     let updateService: ExtractorUpdateService
     let notifications: UserNotificationService
-    lazy var uploads = UploadCoordinator(notifications: notifications, fixture: fixtureMode)
-    lazy var watchAccount = YouTubeAuthorization(.watch, storage: fixtureMode ? PreviewAccountStorage() : nil)
-    lazy var watchLibrary = WatchLibrary(preferences: watchPreferences, fixture: fixtureMode,
-        historyDirectory: fixtureMode ? nil : URL.applicationSupportDirectory.appending(path: "Illucet/Watch"),
-        account: watchAccount)
+    lazy var uploads = UploadCoordinator(notifications: notifications, fixture: fixtureMode) { [weak self] existingJob in
+        self?.watchSessions.uploadAccount(existingJob: existingJob)
+    }
+    lazy var watchSessions = WatchSessions(preferences: watchPreferences, fixture: fixtureMode)
+    var watchAccount: YouTubeAuthorization { watchSessions.current.account }
+    var watchLibrary: WatchLibrary { watchSessions.current.library }
     lazy var watchBreaks: WatchBreakSession = {
         let session = WatchBreakSession(preferences: watchPreferences)
         #if DEBUG
@@ -367,6 +411,9 @@ final class IllucetAppModel: ObservableObject {
         }
     }
 
+    var regularJobs: [DownloadJob] { jobs.filter { !$0.isFlowDownload } }
+    var regularHistory: [HistoryRecord] { history.filter { !$0.isFlowDownload } }
+
     var orderedJobs: [DownloadJob] {
         jobs.sorted {
             if $0.state.isTerminal != $1.state.isTerminal {
@@ -381,8 +428,10 @@ final class IllucetAppModel: ObservableObject {
     }
 
     var queueTabBadge: QueueTabBadge? {
-        QueueTabBadge.resolve(jobs: jobs, batches: batches, packaging: packagingBatchIDs,
-            hasPendingAction: pendingUserPresentations.count > 0,
+        QueueTabBadge.resolve(jobs: regularJobs, batches: batches, packaging: packagingBatchIDs,
+            hasPendingAction: pendingUserPresentations.requests.contains { request in
+                !jobs.contains { $0.id == request.jobID && $0.isFlowDownload }
+            },
             hasNewCompletion: !unseenQueueCompletions.isEmpty)
     }
 
@@ -640,10 +689,6 @@ final class IllucetAppModel: ObservableObject {
             extractionVersions = try? await versionsValue
         }
         analyzedMetadata = metadata
-        var pipLocal = firstRunState.pip ?? .init()
-        pipLocal.analyzedFirstVideo = true
-        firstRunState.pip = pipLocal
-        scheduleSave()
         configurationReturnsToDetails = false
         if let quickStartPreset {
             do {

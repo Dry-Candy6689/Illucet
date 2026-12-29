@@ -1,9 +1,21 @@
 import Foundation
 
-/// Imports only YouTube session cookies. The caller never copies the source file
-/// into app storage and passes the validated values directly to AccountStore.
+/// Select only the requested website's session. Never copy the source file.
 enum CookieFileImport {
     static let maximumBytes = 262_144
+
+    static func read(_ url: URL, site: MediaSite) throws -> [YouTubeAccountCookie] {
+        let access = url.startAccessingSecurityScopedResource()
+        defer { if access { url.stopAccessingSecurityScopedResource() } }
+        let values = try url.resourceValues(forKeys: [.fileSizeKey, .isRegularFileKey])
+        guard values.isRegularFile == true, let size = values.fileSize,
+              size <= maximumBytes else { throw AccountError.invalidSession }
+        let handle = try FileHandle(forReadingFrom: url)
+        defer { try? handle.close() }
+        // Bound the read too in case the file grew since the size check.
+        return try parse(handle.read(upToCount: maximumBytes + 1) ?? Data(), site: site)
+    }
+
     static func parse(_ data: Data, now: Date = .now, site: MediaSite = .youtube) throws -> [YouTubeAccountCookie] {
         guard data.count <= maximumBytes, let text = String(data: data, encoding: .utf8),
               text.hasPrefix("# Netscape HTTP Cookie File") || text.hasPrefix("# HTTP Cookie File")

@@ -62,7 +62,7 @@ extension IllucetAppModel {
     }
 
     func resumeDeferredShortcuts() async {
-        guard UIApplication.shared.applicationState == .active, !presentsOnboarding else { return }
+        guard UIApplication.shared.applicationState == .active else { return }
         guard let inbox = try? SharedLinkInbox.live(), let pending = try? inbox.pending() else { return }
         for request in pending where request.foregroundMessage != nil && request.presentedAt == nil {
             guard shortcutOperations[request.id] == nil else { continue }
@@ -131,7 +131,6 @@ extension IllucetAppModel {
         func handoff(_ message: String, _ prepared: PreparedShortcutDownload? = nil) -> ShortcutSubmissionResult {
             .foreground(ShortcutHandoff(request: request, reason: message, prepared: prepared))
         }
-        guard !presentsOnboarding else { return handoff("Finish setting up Illucet to start this download.") }
         guard preferences.behavior == .download else {
             return handoff(preferences.behavior == .ask ? "Choose how to download this link." : "Review the download options.")
         }
@@ -176,36 +175,48 @@ extension IllucetAppModel {
 
     /// Watch never consumes the draft, clipboard or Shortcuts inbox. Analysis
     /// follows the download account policy, independent of the Watch grant.
-    func downloadFromWatch(_ video: WatchVideo) async throws {
+    func downloadFromWatch(_ video: WatchVideo, id: UUID = UUID(), guestOnly: Bool = false) async throws {
+        // A transfer started privately stays guest-only if the user switches
+        // back to their account while the job is waiting for admission.
+        let privateDownload = guestOnly || watchLibrary.incognito
         try await waitForShortcutStartup()
         guard !fixtureMode, video.valid, let url = video.url else { throw ExtractionError.unsupportedSite }
         let choice = watchDownloadPreset
-        var extras = watchLibrary.offline
-        extras.includeDislikes = watchLibrary.dislikeEstimates
-        switch try await prepareAutomaticDownload(url: url, preset: choice) {
+        let extras = watchLibrary.offline
+        switch try await prepareAutomaticDownload(url: url, preset: choice, guestOnly: privateDownload) {
         case .review(let message, _): throw IllucetError.internalFailure(message)
         case .ready(let prepared):
             guard prepared.metadata.videoID == video.id, prepared.metadata.canonicalURL == url else {
                 throw IllucetError.internalFailure("The resolved video did not match your selection.")
             }
-            let override = try await approveTransferAdmission()
             try Task.checkCancellation()
             guard choice.configuration == watchDownloadPreset.configuration else {
                 throw IllucetError.internalFailure("Download defaults changed. Choose Download again.")
             }
             await coordinator.configure(settings: settings, folderBookmark: snapshot.filesFolderBookmark)
-            let job = try await coordinator.enqueue(metadata: prepared.metadata, configuration: prepared.configuration,
-                                               extractorVersion: prepared.version, transferLimitOverride: override)
-            if [.appDocuments, .filesFolder, .filesAndPhotos].contains(job.configuration.destination) {
-                try? await watchOffline.reserve(job.id, videoID: video.id, options: extras)
-                if let record = history.first(where: { $0.jobID == job.id }) { captureWatchExtras(record) }
+            try Task.checkCancellation()
+            // Reserve before admission. A very fast completion must still find its offline options.
+            try await watchOffline.reserve(id, videoID: video.id, options: extras)
+            do {
+                try Task.checkCancellation()
+                // Wait for a free transfer slot without offering to override the user's limit.
+                let job = try await coordinator.enqueue(metadata: prepared.metadata, configuration: prepared.configuration,
+                    extractorVersion: prepared.version, flowDownloadID: id)
+                handle(.upsertJob(job))
+            } catch {
+                await watchOffline.remove([id])
+                throw error
             }
+            // Cancellation can arrive while enqueue is crossing the actor boundary.
+            if Task.isCancelled { await stopFlowTransfer(id) }
         }
     }
 
-    private func prepareAutomaticDownload(url: URL, preset: QuickStartPreset) async throws -> AutomaticDownloadPreparation {
-        let accountID = preset.configuration.accountID ?? preferredAccountID(for: .youtube)
-        let enginePreferences = settings.extractionPreferences(for: .youtube)
+    private func prepareAutomaticDownload(url: URL, preset: QuickStartPreset,
+                                          guestOnly: Bool = false) async throws -> AutomaticDownloadPreparation {
+        let accountID = guestOnly ? nil : (preset.configuration.accountID ?? preferredAccountID(for: .youtube))
+        var enginePreferences = settings.extractionPreferences(for: .youtube)
+        if guestOnly { enginePreferences.accountAccess = .guestOnly }
         let metadata: MediaMetadata
         let version: String?
         if fixtureMode {
@@ -256,7 +267,6 @@ extension IllucetAppModel {
         if let current = await batchController.currentBatches().first(where: { $0.id == id && $0.admissionPaused != true }) {
             return current
         }
-        guard !presentsOnboarding else { throw IllucetError.internalFailure("Finish setting up Illucet before downloading shared links.") }
         let preset: QuickStartPreset?
         if let presetID = preferences.preferredPresetID {
             guard let saved = quickStartPresets.first(where: { $0.id == presetID }) else {
@@ -340,10 +350,6 @@ extension IllucetAppModel {
         // Once committed, cancellation of the Shortcuts overlay must not cancel
         // an independently owned queue job. Queue controls own it from here.
         await coordinator.commitAdmission(job.id)
-        var pipLocal = firstRunState.pip ?? .init()
-        pipLocal.analyzedFirstVideo = true
-        pipLocal.startedFirstDownload = true
-        firstRunState.pip = pipLocal
         scheduleSave()
         try? SharedLinkInbox.live().remove(request.id)
         sharedLinkInbox.removeAll { $0.id == request.id }
@@ -389,7 +395,8 @@ extension IllucetAppModel {
     }
 
     var canPresentShortcutOptions: Bool {
-        !isAnalyzing && !presentsBulkImport && !presentsOnboarding && !presentsMetadata && !presentsConfiguration
+        !presentsUpload && backupSceneID == nil && !showingBackupShortcut
+            && !isAnalyzing && !presentsBulkImport && !presentsMetadata && !presentsConfiguration
             && !presentsConfirmation && !presentsQuickStartConfirmation && !presentsPlaylistBatch
             && !presentsDownloadArchive && !presentsSharedLinkChoice
             && selectedJob == nil && selectedHistoryRecord == nil

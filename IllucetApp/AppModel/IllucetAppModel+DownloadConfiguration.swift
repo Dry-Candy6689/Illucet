@@ -118,6 +118,9 @@ extension IllucetAppModel {
             configuration.mode = .audioOnly
             configuration.audioCodec = .mp3
             configuration.container = .mp3
+        } else if preset == .best, configuration.mode == .audioOnly {
+            configuration.audioCodec = .original
+            configuration.container = .automatic
         } else if preset == .compatible {
             configuration.videoCodec = .h264
             configuration.audioCodec = .automatic
@@ -163,7 +166,7 @@ extension IllucetAppModel {
             in: configuration
         )
         if hadMediaTimeline != configuration.hasMediaTimeline { beginSponsorBlockPreview() }
-        if behavior != .thumbnailOnly, let analyzedMetadata {
+        if behavior != .thumbnailOnly, configuration.selectedFormatIDs.isEmpty, let analyzedMetadata {
             FormatSelection.applyAutomaticSelection(
                 to: &configuration,
                 metadata: analyzedMetadata

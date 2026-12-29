@@ -21,6 +21,8 @@ final class WatchProgress {
     var genre: String?
     var channel: String?
     var topic: String?
+    var portrait: String?
+    var avatarID: String?
 
     init(profile: String, record: WatchRecord) {
         self.key = profile + "/" + record.id
@@ -46,10 +48,13 @@ final class WatchProgress {
         // Account playlist metadata is transient. The public details request
         // supplies a title when available, even for an item opened from a list.
         guard video.accountMetadata != true else { return }
-        if video.title != "YouTube video" { title = video.title }
-        creator = video.creator ?? creator
-        handle = video.handle ?? handle
+        if video.title != "YouTube video", video.title != title, let clean = WatchVideo.safeText(video.title) { title = clean }
+        if video.creator != creator { creator = WatchVideo.safeText(video.creator) ?? creator }
+        if video.handle != handle { handle = WatchVideo.safeText(video.handle) ?? handle }
+        if let id = video.channelID, id != channel { avatarID = nil }
         channel = video.channelID ?? channel
+        portrait = video.portrait ?? portrait
+        avatarID = video.avatarID ?? WatchPicture.identifier(video.channelPicture?.absoluteString) ?? avatarID
         genre = video.genre?.rawValue ?? genre
         topic = video.topic ?? topic
     }
@@ -57,7 +62,8 @@ final class WatchProgress {
     var record: WatchRecord? {
         let video = WatchVideo(id: videoID, title: title, creator: creator.isEmpty ? nil : creator,
                                duration: duration, isShort: short, handle: handle.isEmpty ? nil : handle,
-                               channelID: channel, topic: topic, genre: genre.flatMap(WatchVideo.Genre.init))
+                               channelID: channel, portrait: portrait, topic: topic, avatarID: avatarID,
+                               genre: genre.flatMap(WatchVideo.Genre.init))
         guard video.valid, seconds.isFinite, seconds >= 0 else { return nil }
         return WatchRecord(video: video, seconds: seconds, watchedAt: watchedAt)
     }
@@ -141,12 +147,20 @@ final class WatchHistoryStore {
     }
 
     func export(profile: String) async throws -> Data {
-        try await Self.export(container: context.container, profile: profile)
+        try await Self.encode(snapshot(profile: profile))
+    }
+
+    func snapshot(profile: String) async throws -> WatchHistoryArchive {
+        try await Self.snapshot(container: context.container, profile: profile)
+    }
+
+    @concurrent private static func encode(_ history: WatchHistoryArchive) async throws -> Data {
+        try history.encoded()
     }
 
     /// Read every saved row using a separate context so building a large
     /// backup doesn't stall the player or depend on which pages were opened.
-    @concurrent private nonisolated static func export(container: ModelContainer, profile: String) async throws -> Data {
+    @concurrent private nonisolated static func snapshot(container: ModelContainer, profile: String) async throws -> WatchHistoryArchive {
         let reader = ModelContext(container)
         let request = FetchDescriptor<WatchProgress>(predicate: #Predicate { $0.profile == profile },
             sortBy: [SortDescriptor(\.watchedAt, order: .reverse), SortDescriptor(\.videoID)])
@@ -156,7 +170,7 @@ final class WatchHistoryStore {
             guard let record = row.record else { throw WatchHistoryArchive.Failure.unavailable }
             rows.append(.init(record, completed: row.completed))
         }
-        return try WatchHistoryArchive(entries: rows).encoded()
+        return WatchHistoryArchive(entries: rows)
     }
 
     /// Merge the whole file or none of it. Importing the same backup again

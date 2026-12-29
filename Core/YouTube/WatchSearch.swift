@@ -51,7 +51,7 @@ struct WatchSearchFilters: Equatable, Sendable {
 }
 
 struct WatchSearchPage: Decodable, Sendable {
-    struct Channel: Decodable, Identifiable, Sendable {
+    struct Channel: Decodable, Identifiable, Hashable, Sendable {
         let id: String
         var name: String
         var handle: String?
@@ -66,14 +66,46 @@ struct WatchSearchPage: Decodable, Sendable {
                 (avatarID == nil || WatchPicture.url(avatarID) != nil)
         }
 
+        var destination: WatchVideo {
+            WatchVideo(id: id, title: name, creator: name, handle: handle, channelID: id, avatarID: avatarID)
+        }
+
         func matches(_ term: String, exactly: Bool = false) -> Bool {
-            func normalized(_ string: String) -> String {
-                string.lowercased().filter { $0.isLetter || $0.isNumber }
+            let query = WatchSearchTerm.normalized(term)
+            guard !query.isEmpty else { return false }
+            return [handle, name].compactMap { $0 }.map(WatchSearchTerm.normalized).contains { value in
+                if value == query { return true }
+                guard !exactly, query.count >= 3, value.count >= 3 else { return false }
+                return value.hasPrefix(query) || query.hasPrefix(value)
             }
-            let query = normalized(term)
-            return [handle, name].compactMap { $0 }.map(normalized).contains {
-                !$0.isEmpty && (query == $0 || (!exactly && $0.count >= 3 && query.contains($0)))
+        }
+
+        static func matching(_ term: String, channels: [Self], videos: [WatchVideo], limit: Int = 3) -> [Self] {
+            guard WatchSearchTerm.allowed(term), WatchSearchTerm.normalized(term).count >= 3 else { return [] }
+            var used = Set<String>()
+            var result = [Self]()
+            func add(_ row: Self) {
+                guard row.valid, !used.contains(row.id), row.matches(term) else { return }
+                used.insert(row.id)
+                result.append(row)
             }
+            for row in channels { add(row) }
+            for item in videos {
+                guard let id = item.channelID, !used.contains(id),
+                      let name = WatchVideo.safeText(item.creator) ?? WatchVideo.safeText(item.handle) else { continue }
+                add(Self(id: id, name: name, handle: item.handle, avatarID: item.avatarID))
+            }
+            // Preserve YouTube's order for equal matches. Prefer a full handle
+            // over a short channel name that happens to start the same way.
+            let key = WatchSearchTerm.normalized(term)
+            func rank(_ row: Self) -> Int {
+                let handle = WatchSearchTerm.normalized(row.handle ?? "")
+                let name = WatchSearchTerm.normalized(row.name)
+                if handle == key { return 0 }
+                if name == key { return 1 }
+                return handle.hasPrefix(key) || name.hasPrefix(key) ? 2 : 3
+            }
+            return Array(result.sorted { rank($0) < rank($1) }.prefix(limit))
         }
     }
 
@@ -91,6 +123,18 @@ struct WatchSearchPage: Decodable, Sendable {
 }
 
 enum WatchSearchTerm {
+    static func normalized(_ term: String) -> String {
+        term.folding(options: [.caseInsensitive, .diacriticInsensitive], locale: Locale(identifier: "en_US_POSIX"))
+            .filter { $0.isLetter || $0.isNumber }
+    }
+
+    static func relevant(_ prediction: String, to query: String) -> Bool {
+        let needle = normalized(query)
+        guard needle.count >= 3 else { return true }
+        let candidate = normalized(prediction)
+        return candidate.contains(needle) || (candidate.count >= 4 && needle.hasPrefix(candidate))
+    }
+
     // Never turn a pasted URL, callback or transport header into keystroke suggestions or history.
     static func allowed(_ text: String) -> Bool {
         guard !text.isEmpty, text.utf8.count <= 300, text.rangeOfCharacter(from: .controlCharacters) == nil else { return false }
@@ -102,7 +146,8 @@ enum WatchSearchTerm {
     static func choices(history: [String], predictions: [String], query: String) -> [String] {
         var seen = Set<String>()
         let matching = history.filter { query.isEmpty || $0.localizedCaseInsensitiveContains(query) }
-        return Array((matching.prefix(query.isEmpty ? 20 : 4) + predictions).filter {
+        let filtered = predictions.filter { relevant($0, to: query) }
+        return Array((matching.prefix(query.isEmpty ? 20 : 4) + filtered).filter {
             allowed($0) && seen.insert($0.lowercased()).inserted
         }.prefix(query.isEmpty ? 20 : 12))
     }

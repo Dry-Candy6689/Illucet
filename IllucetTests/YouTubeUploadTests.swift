@@ -60,6 +60,8 @@ private actor TestYouTubeService {
     var refreshes = 0
     var probes = 0
     var completed = false
+    private var scope: String?
+    func grant(_ scope: String) { self.scope = scope }
     var messages = [JobNotificationMessage]()
     func record(_ message: JobNotificationMessage) { messages.append(message) }
     func changeChannel() { channel = UploadFixture.otherChannel }
@@ -78,6 +80,9 @@ private actor TestYouTubeService {
             } else {
                 #expect(fields.contains("refresh_token=fixture-refresh"))
                 refreshes += 1
+            }
+            if let scope {
+                return UploadFixture.response(200, #"{"refresh_token":"fixture-refresh","access_token":"fixture-bearer","expires_in":3600,"scope":"\#(scope)"}"#)
             }
             return UploadFixture.response(200, #"{"refresh_token":"fixture-refresh","access_token":"fixture-bearer","expires_in":3600}"#)
         case ("POST", "/revoke"):
@@ -102,9 +107,9 @@ private actor TestYouTubeService {
     }
 
     @MainActor static func connected(_ service: TestYouTubeService, storage: TestGrantStorage = TestGrantStorage(),
-                                     purpose: YouTubePurpose = .upload) async throws -> YouTubeAuthorization {
+                                     purpose: YouTubePurpose = .upload, actions: Bool = false) async throws -> YouTubeAuthorization {
         let account = YouTubeAuthorization(purpose, api: .init(send: { try await service.reply($0) }), storage: storage)
-        let request = try YouTubeOAuthRequest(clientID: UploadFixture.clientID, purpose: purpose)
+        let request = try YouTubeOAuthRequest(clientID: UploadFixture.clientID, purpose: purpose, actions: actions)
         try await account.authorize(request, callback: UploadFixture.callback(request))
         return account
     }
@@ -315,11 +320,13 @@ struct YouTubeUploadTests {
 
 extension YouTubeUploadTests {
     private func coordinator(files: UploadFiles, service: TestYouTubeService, transfer: VideoTransferSpy,
-                             storage: TestGrantStorage, account: YouTubeAuthorization) async throws -> UploadCoordinator {
+                             storage: TestGrantStorage, account: YouTubeAuthorization,
+                             flow: YouTubeAuthorization? = nil) async throws -> UploadCoordinator {
         let preferences = try #require(UserDefaults(suiteName: "UploadTests." + UUID().uuidString))
         let coordinator = UploadCoordinator(
             notifications: .init(deliver: { await service.record($0) }), account: account, files: files,
-            sessions: UploadSessions { _ in storage }, transfer: transfer, preferences: preferences
+            sessions: UploadSessions { _ in storage }, transfer: transfer, preferences: preferences,
+            flowAccount: { _ in flow }
         )
         coordinator.start()
         try await waitUntil { coordinator.canImport }
@@ -327,6 +334,120 @@ extension YouTubeUploadTests {
     }
 
     #if DEBUG
+    @Test func flowUploadUsesActionsOnlyAndQuickUploadConsentIsPerGrant() async throws {
+        let root = try Fixture.temporaryRoot()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let files = UploadFiles(root: root.appending(path: "uploads"))
+        let service = TestYouTubeService()
+        let separate = YouTubeAuthorization(.upload, storage: TestGrantStorage())
+        let flow = try await TestYouTubeService.connected(service, purpose: .watch)
+        let manager = try await coordinator(files: files, service: service, transfer: VideoTransferSpy(),
+                                            storage: TestGrantStorage(), account: separate, flow: flow)
+        manager.options.quickUpload = true
+        #expect(manager.publishingAccount === separate)
+        #expect(!manager.willSendImmediately)
+        await service.grant("https://www.googleapis.com/auth/youtube.force-ssl")
+        let request = try YouTubeOAuthRequest(clientID: Fixture.clientID, purpose: .watch, actions: true)
+        try await flow.authorize(request, callback: Fixture.callback(request))
+        #expect(manager.publishingAccount === flow)
+        #expect(!manager.quickUploadEnabled)
+        manager.quickUploadEnabled = true
+        #expect(manager.willSendImmediately)
+        manager.options.privacy = .everyone
+        #expect(!manager.willSendImmediately)
+        manager.options.privacy = .unlisted
+        flow.reload()
+        #expect(manager.willSendImmediately)
+        var imported = manager.options
+        imported.quickUpload = false
+        manager.restoreDefaults(imported)
+        #expect(manager.willSendImmediately)
+        imported.quickUpload = true
+        imported.privacy = .onlyMe
+        manager.restoreDefaults(imported)
+        #expect(!manager.willSendImmediately && !manager.options.quickUpload)
+        manager.quickUploadEnabled = true
+        try await flow.authorize(request, callback: Fixture.callback(request))
+        #expect(!manager.willSendImmediately)
+        let primary = try await TestYouTubeService.connected(TestYouTubeService())
+        let preferred = try await coordinator(files: files, service: service, transfer: VideoTransferSpy(),
+                                              storage: TestGrantStorage(), account: primary, flow: flow)
+        #expect(preferred.publishingAccount === primary)
+        try await primary.disconnect()
+        #expect(preferred.publishingAccount === flow)
+        try await flow.disconnect()
+        #expect(preferred.publishingAccount.channel == nil)
+    }
+
+    @Test func flowUploadMustNotChangeLoginOnRestoreOrRetry() async throws {
+        let root = try Fixture.temporaryRoot()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let files = UploadFiles(root: root.appending(path: "uploads"))
+        let input = try NativeMediaFixtures.generate(in: root)
+        let service = TestYouTubeService()
+        await service.grant("https://www.googleapis.com/auth/youtube.force-ssl")
+        let flow = try await TestYouTubeService.connected(service, purpose: .watch, actions: true)
+        let separate = YouTubeAuthorization(.upload, storage: TestGrantStorage())
+        let session = TestGrantStorage()
+        let transfer = VideoTransferSpy()
+        let manager = try await coordinator(files: files, service: service, transfer: transfer,
+                                            storage: session, account: separate, flow: flow)
+        manager.options.notify = false
+        manager.selectFile(input.video)
+        try await waitUntil { manager.draft != nil }
+        let draft = try #require(manager.draft)
+        try await manager.confirm(draft, channelID: Fixture.channel)
+        try await waitUntil { transfer.requests.count == 1 }
+        let job = try #require(try files.load().first)
+        #expect(job.usesFlowAccount == true)
+        #expect(await service.starts == 1)
+        let independent = try await TestYouTubeService.connected(TestYouTubeService())
+        let wrongTransfer = VideoTransferSpy()
+        let wrongLogin = try await coordinator(files: files, service: service, transfer: wrongTransfer,
+                                               storage: session, account: independent)
+        #expect(wrongTransfer.restored.isEmpty)
+        #expect(wrongLogin.jobs.first?.state == .interrupted)
+        wrongLogin.resume(job.id)
+        #expect(wrongLogin.issue == .signIn)
+        #expect(wrongTransfer.requests.isEmpty)
+        wrongLogin.forgetChannel()
+        #expect(wrongLogin.jobs.first?.id == job.id)
+        let sameLogin = try await coordinator(files: files, service: service, transfer: transfer,
+                                              storage: session, account: independent, flow: flow)
+        sameLogin.resume(job.id)
+        try await waitUntil { transfer.requests.count == 2 }
+        #expect(await service.probes == 1)
+        #expect(await service.starts == 1)
+        sameLogin.remove(job.id)
+    }
+
+    @Test func revokedActionsDuringRefreshCannotStartUpload() async throws {
+        let root = try Fixture.temporaryRoot()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let files = UploadFiles(root: root.appending(path: "uploads"))
+        let input = try NativeMediaFixtures.generate(in: root)
+        let service = TestYouTubeService()
+        await service.grant("https://www.googleapis.com/auth/youtube.force-ssl")
+        let flow = try await TestYouTubeService.connected(service, purpose: .watch, actions: true)
+        let transfer = VideoTransferSpy()
+        let manager = try await coordinator(files: files, service: service, transfer: transfer,
+            storage: TestGrantStorage(), account: YouTubeAuthorization(.upload, storage: TestGrantStorage()), flow: flow)
+        manager.options.notify = false
+        manager.selectFile(input.video)
+        try await waitUntil { manager.draft != nil }
+        let draft = try #require(manager.draft)
+        flow.reload()
+        await service.grant("https://www.googleapis.com/auth/youtube.readonly")
+        try await manager.confirm(draft, channelID: Fixture.channel)
+        try await waitUntil { manager.jobs.first?.state == .interrupted }
+        #expect(manager.jobs.first?.issue == .signIn)
+        #expect(!flow.allowsActions)
+        #expect(manager.publishingAccount.channel == nil)
+        #expect(transfer.requests.isEmpty)
+        #expect(await service.starts == 0)
+        manager.remove(draft.id)
+    }
+
     @Test func cancellationAndRelaunchProbeBeforeSendingOnlyTheMissingSuffix() async throws {
         let root = try Fixture.temporaryRoot()
         defer { try? FileManager.default.removeItem(at: root) }

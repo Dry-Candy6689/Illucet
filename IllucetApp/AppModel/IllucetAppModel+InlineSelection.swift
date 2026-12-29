@@ -2,11 +2,11 @@ import Foundation
 
 extension IllucetAppModel {
     var hasCancellableWork: Bool {
-        jobs.contains { !$0.state.isTerminal } || batches.contains { !$0.state.isTerminal }
+        regularJobs.contains { !$0.state.isTerminal } || batches.contains { !$0.state.isTerminal }
     }
 
     var queueSelectableItems: Set<SelectionItem> {
-        var items = Set(jobs.filter { $0.batchMembership == nil && $0.state.isTerminal && !$0.isAwaitingTransferCleanup }.map { SelectionItem.job($0.id) })
+        var items = Set(regularJobs.filter { $0.batchMembership == nil && $0.state.isTerminal && !$0.isAwaitingTransferCleanup }.map { SelectionItem.job($0.id) })
         for batch in batches {
             guard !packagingBatchIDs.contains(batch.id) else { continue }
             if batch.state.isTerminal {

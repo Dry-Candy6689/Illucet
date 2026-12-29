@@ -59,7 +59,7 @@ struct WatchChannelPost: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 14) {
             HStack(spacing: 12) {
-                WatchAvatar(name: author.byline, avatarID: author.avatarID, source: author.channelPicture, size: 38)
+                WatchAvatar(avatarID: author.avatarID, source: author.channelPicture, channelID: author.channelID, size: 38)
                 VStack(alignment: .leading, spacing: 4) {
                     Text(author.creator ?? author.byline).font(.subheadline.bold()).lineLimit(1)
                     if let age = post.age { Text(age).font(.footnote).foregroundStyle(.secondary) }

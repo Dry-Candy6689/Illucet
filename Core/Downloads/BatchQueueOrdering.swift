@@ -54,7 +54,7 @@ enum BatchQueueOrdering {
         toOffset: Int
     ) -> [UUID]? {
         let active = orderedJobs.filter { !$0.state.isTerminal }
-        var unbatched = active.filter { $0.batchMembership == nil }
+        var unbatched = active.filter { $0.batchMembership == nil && !$0.isFlowDownload }
         let validOffsets = offsets.filter {
             unbatched.indices.contains($0)
         }
@@ -74,7 +74,7 @@ enum BatchQueueOrdering {
 
         var replacementIndex = 0
         return active.map { job -> UUID in
-            guard job.batchMembership == nil else {
+            guard job.batchMembership == nil, !job.isFlowDownload else {
                 return job.id
             }
             defer { replacementIndex += 1 }

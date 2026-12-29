@@ -262,8 +262,8 @@ enum ThumbnailBehavior: String, Codable, CaseIterable, Identifiable, Sendable {
         switch self {
         case .none: "Off"
         case .separate: "Save separate image"
-        case .embed: "Embed in audio file"
-        case .separateAndEmbed: "Embed in audio + save image"
+        case .embed: "Embed as cover art"
+        case .separateAndEmbed: "Embed cover + save image"
         case .thumbnailOnly: "Thumbnail only"
         case .includeVideoThumbnail: "Include Thumbnail"
         }
@@ -890,6 +890,13 @@ struct DownloadJob: Codable, Equatable, Identifiable, Sendable {
     var batchMembership: BatchJobMembership? = nil
     var sponsorBlockApplication: SponsorBlockApplicationRecord? = nil
 
+    // Absent on older jobs and on ordinary Illucet downloads.
+    var fromFlow: Bool? = nil
+    var isFlowDownload: Bool { fromFlow == true }
+    var relativeOutputDirectory: String? {
+        isFlowDownload ? "Flow" : batchMembership?.relativeOutputDirectory
+    }
+
     var resumesOnForeground: Bool {
         state == .needsAttention && (foregroundResumeReason != nil
             || errorCode == "playback_requires_foreground"
@@ -954,7 +961,11 @@ struct HistoryRecord: Codable, Equatable, Identifiable, Sendable {
     var publicationRevision: Int? = nil
     var publicationReceipts: [ExportPublicationReceipt]? = nil
 
+    var fromFlow: Bool? = nil
+    var isFlowDownload: Bool { fromFlow == true }
+
     init(job: DownloadJob) {
+        fromFlow = job.fromFlow
         id = UUID()
         jobID = job.id
         videoID = job.videoID
@@ -1050,7 +1061,6 @@ struct AppSettings: Codable, Equatable, Sendable {
     var startPage: AppStartPage? = nil
     var engines: EnginePreferences? = nil
     var siteDefaults: [String: SiteDownloadDefaults]? = nil
-    var pip: PipPreferences? = nil
     var downloadExperience: DownloadExperiencePreferences? = nil
     var clipboard: ClipboardPreferences? = nil
     var sharedLinks: SharedLinkPreferences? = nil

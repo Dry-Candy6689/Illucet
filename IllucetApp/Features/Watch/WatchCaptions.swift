@@ -15,20 +15,43 @@ extension AVPlayerItem {
 /// Captions are consumed in memory, for one playing item. An embedded track
 /// always takes priority. Use the same bounded VTT parser as subtitle exports.
 struct WatchCaptions: Sendable {
+    typealias Loader = @Sendable () async throws -> WatchCaptions?
     private let cues: [SubtitleRenderCue]
+
+    /// Leave audio language selection alone. Flow enables optional caption
+    /// tracks explicitly, including on players prepared before the view exists.
+    @MainActor static func player(item: AVPlayerItem, queue: Bool = false) -> AVPlayer {
+        let player: AVPlayer = queue ? AVQueuePlayer() : AVPlayer()
+        player.setMediaSelectionCriteria(AVPlayerMediaSelectionCriteria(preferredLanguages: [],
+            preferredMediaCharacteristics: []), forMediaCharacteristic: .legible)
+        player.replaceCurrentItem(with: item)
+        return player
+    }
+
+    static func loader(for source: WatchStream, id: String, runtime: RuntimeEnvironment) -> Loader? {
+        guard let hint = source.captionHint, hint.id == id else { return nil }
+        return {
+            try Task.checkCancellation()
+            guard let url = try await runtime.watchCaptionURL(hint) else { return nil }
+            try Task.checkCancellation()
+            return try await load(url)
+        }
+    }
 
     init?(data: Data) {
         guard let parsed = try? WebVTTProcessor.renderingCues(data), !parsed.isEmpty else { return nil }
         cues = parsed.sorted { $0.startSeconds < $1.startSeconds }
     }
 
-    @concurrent static func load(_ url: URL) async -> Self? {
+    @concurrent static func load(_ url: URL) async throws -> Self? {
+        try Task.checkCancellation()
         let policy = SubtitleSessionPolicy(requestTimeout: 8, resourceTimeout: 15, maximumRedirects: 0,
                                            acceptsCookies: false, usesCredentialStorage: false,
                                            usesURLCache: false, usesDefaultTLSVerification: true)
         let client = URLSessionSubtitleHTTPClient(policy: policy)
         let transport = SecureSubtitleTransport(resolver: SystemSubtitleDNSResolver(), networking: client, policy: policy)
-        guard let data = try? await transport.download(from: url), !Task.isCancelled else { return nil }
+        let data = try await transport.download(from: url)
+        try Task.checkCancellation()
         return Self(data: data)
     }
 

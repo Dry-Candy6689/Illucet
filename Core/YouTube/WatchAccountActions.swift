@@ -1,4 +1,93 @@
 import Foundation
+import Observation
+
+enum WatchSaveDestination: Equatable {
+    case saved, local(UUID), youtube(YouTubePlaylist)
+}
+
+/// One playlist item, never the video itself. Only validated YouTube replies
+/// can supply a removal target. These receipts never leave the app session.
+struct WatchPlaylistEntry: Equatable, Sendable {
+    fileprivate let id: String
+    fileprivate let owner: String
+    fileprivate let playlist: String
+    let video: String
+    let alreadyPresent: Bool
+}
+
+/// One account's in-memory state across Home, search, the player and Shorts.
+/// Writes are ordered per video. A second tap updates the UI immediately,
+/// even if the previous request is still on its way to YouTube.
+@MainActor @Observable
+final class WatchEngagement {
+    private(set) var ratings = [String: WatchRating]()
+    private(set) var subscriptions = [String: String]()
+    private(set) var subscriptionVersion = 0
+    private(set) var directory: (rows: [WatchSubscription], next: String?)?
+    private(set) var directoryNeedsRefresh = false
+    var destination: WatchSaveDestination?
+    var playlistEntries = [String: [String: WatchPlaylistEntry]]()
+    var saving = false
+    @ObservationIgnored private var changes = [String: Int]()
+    @ObservationIgnored private var sending = Set<String>()
+
+    func version(for id: String) -> Int { changes[id, default: 0] }
+
+    func received(_ rating: WatchRating, for id: String, version: Int) {
+        guard !sending.contains(id), self.version(for: id) == version else { return }
+        ratings[id] = rating
+    }
+
+    func subscription(_ id: String?, for channel: String) {
+        guard subscriptions[channel] != id else { return }
+        subscriptions[channel] = id
+        if id == nil { directory?.rows.removeAll { $0.id == channel } }
+        subscriptionVersion &+= 1
+    }
+
+    func refreshDirectoryOnReturn() { directoryNeedsRefresh = true }
+
+    func receiveChannels(_ page: (rows: [WatchSubscription], next: String?), after token: String?) {
+        guard token == nil || directory?.next == token else { return }
+        var rows = token == nil ? [] : directory?.rows ?? []
+        var known = Set(rows.map(\.id))
+        for item in page.rows where known.insert(item.id).inserted {
+            subscription(item.subscriptionID, for: item.id)
+            rows.append(item)
+        }
+        if token == nil { directoryNeedsRefresh = false }
+        directory = (rows, page.next == token ? nil : page.next)
+    }
+
+    @discardableResult
+    func toggle(_ rating: WatchRating, id: String,
+                send: @escaping (WatchRating) async throws -> Void, failed: @escaping (Error) -> Void) -> Bool {
+        let previous = ratings[id] ?? .none
+        let desired = previous == rating ? WatchRating.none : rating
+        ratings[id] = desired
+        changes[id, default: 0] &+= 1
+        if sending.insert(id).inserted {
+            Task {
+                defer { sending.remove(id); changes[id, default: 0] &+= 1 }
+                var confirmed = previous
+                while let pending = ratings[id], pending != confirmed {
+                    do {
+                        try await send(pending)
+                        confirmed = pending
+                    } catch {
+                        if ratings[id] == pending {
+                            ratings[id] = confirmed
+                            failed(error)
+                            return
+                        }
+                        // A newer tap superseded the failed request.
+                    }
+                }
+            }
+        }
+        return desired == rating
+    }
+}
 
 enum WatchRating: String, Sendable, Decodable {
     case like, dislike, none
@@ -79,11 +168,25 @@ struct WatchChannelProfile: Sendable, Equatable {
     let likes: YouTubePlaylist?
 }
 
+struct WatchSubscription: Identifiable, Sendable {
+    let id: String
+    let subscriptionID: String
+    let title: String
+    let picture: URL?
+
+    var target: WatchVideo {
+        WatchVideo(id: id, title: title, creator: title, channelID: id,
+                   avatarID: WatchPicture.identifier(picture?.absoluteString), channelPicture: picture)
+    }
+}
+
 private struct AccountSubscription: Decodable, Sendable {
     struct Snippet: Decodable, Sendable {
         struct Resource: Decodable, Sendable { let channelId: String }
         let channelId: String
         let resourceId: Resource
+        let title: String?
+        let thumbnails: [String: WatchChannelRow.Snippet.Image]?
     }
     let id: String
     let snippet: Snippet
@@ -95,6 +198,15 @@ private struct AccountSubscription: Decodable, Sendable {
 }
 
 private struct PlaylistVideo: Decodable, Sendable {
+    let id: String?
+
+    func confirmed(in list: YouTubePlaylist, video: String, existing: Bool) throws -> WatchPlaylistEntry {
+        guard snippet.playlistId == list.id, snippet.resourceId.videoId == video,
+              let id, id.wholeMatch(of: /[A-Za-z0-9_=\-]{1,256}/) != nil else { throw YouTubeError.invalidResponse }
+        return WatchPlaylistEntry(id: id, owner: list.snippet.channelId, playlist: list.id,
+                                  video: video, alreadyPresent: existing)
+    }
+
     struct Snippet: Decodable, Sendable {
         struct Resource: Decodable, Sendable { let videoId: String? }
         let playlistId: String
@@ -186,15 +298,46 @@ extension YouTubeAuthorization {
         guard reply.response.statusCode == 204 else { throw YouTubeError.invalidResponse }
     }
 
+    /// One lightweight, alphabetical page. No uploads are needed to browse channels.
+    func subscribedChannels(owner: String, pageToken: String?) async throws -> (rows: [WatchSubscription], next: String?) {
+        var query = ["mine": "true", "order": "alphabetical", "maxResults": "50", "part": "snippet",
+                     "fields": "nextPageToken,items(id,snippet(title,channelId,resourceId/channelId,thumbnails(default/url,medium/url)))"]
+        if let pageToken { query["pageToken"] = pageToken }
+        let page = try await readWatch(WatchPage<AccountSubscription>.self, "subscriptions", query, owner: owner)
+        let rows = page.items.compactMap { item -> WatchSubscription? in
+            let target = item.snippet.resourceId.channelId
+            guard YouTubeIdentity.isChannel(target), item.valid(owner: owner, target: target),
+                  let title = item.snippet.title, !title.isEmpty, title.utf8.count <= 512 else { return nil }
+            let images = item.snippet.thumbnails
+            let picture = WatchPicture.source(images?["medium"]?.url) ?? WatchPicture.source(images?["default"]?.url)
+            return .init(id: target, subscriptionID: item.id, title: title, picture: picture)
+        }
+        return (rows, page.nextPageToken)
+    }
+
     func subscription(target: String, owner: String) async throws -> String? {
-        guard YouTubeIdentity.isChannel(target) else { throw YouTubeError.invalidResponse }
+        try await subscriptions(targets: [target], owner: owner)[target]
+    }
+
+    /// The subscriptions endpoint supports a comma-separated list of channel IDs.
+    /// Validate every receipt before allowing any to change the displayed state.
+    func subscriptions(targets: [String], owner: String) async throws -> [String: String] {
+        let requested = Set(targets)
+        guard (1...50).contains(targets.count), requested.count == targets.count,
+              targets.allSatisfy(YouTubeIdentity.isChannel) else { throw YouTubeError.invalidResponse }
         let page = try await readWatch(WatchPage<AccountSubscription>.self, "subscriptions", [
-            "mine": "true", "forChannelId": target, "part": "snippet",
-            "fields": "items(id,snippet(channelId,resourceId/channelId))"
+            "mine": "true", "forChannelId": targets.joined(separator: ","), "part": "snippet",
+            "maxResults": "50", "fields": "nextPageToken,items(id,snippet(channelId,resourceId/channelId))"
         ], owner: owner)
-        guard let first = page.items.first else { return nil }
-        guard page.items.count == 1, first.valid(owner: owner, target: target) else { throw YouTubeError.invalidResponse }
-        return first.id
+        guard page.nextPageToken == nil, page.items.count <= requested.count else { throw YouTubeError.invalidResponse }
+        var receipts: [String: String] = [:]
+        for item in page.items {
+            let target = item.snippet.resourceId.channelId
+            guard requested.contains(target), item.valid(owner: owner, target: target),
+                  receipts[target] == nil, !receipts.values.contains(item.id) else { throw YouTubeError.invalidResponse }
+            receipts[target] = item.id
+        }
+        return receipts
     }
 
     func subscribe(to target: String, owner: String) async throws -> String {
@@ -238,13 +381,30 @@ extension YouTubeAuthorization {
         return .init(items: WatchVideo.unique(videos, showShorts: true), nextPageToken: page.nextPageToken)
     }
 
-    func addToPlaylist(_ list: YouTubePlaylist, video: String, owner: String) async throws {
+    @discardableResult
+    func addToPlaylist(_ list: YouTubePlaylist, video: String, owner: String) async throws -> WatchPlaylistEntry {
         guard list.valid(for: owner), YouTubeIdentity.isVideo(video) else { throw YouTubeError.invalidResponse }
+        guard allowsActions else { throw YouTubeError.denied }
+        let fields = "id,snippet(playlistId,resourceId/videoId)"
+        // YouTube allows duplicates. Check the exact pair, even in a fresh app session.
+        let page = try await readWatch(WatchPage<PlaylistVideo>.self, "playlistItems", [
+            "playlistId": list.id, "videoId": video, "part": "snippet", "maxResults": "1", "fields": "items(\(fields))"
+        ], owner: owner)
+        if let first = page.items.first {
+            return try first.confirmed(in: list, video: video, existing: true)
+        }
         let body = try JSONSerialization.data(withJSONObject: [
             "snippet": ["playlistId": list.id, "resourceId": ["kind": "youtube#video", "videoId": video]] as [String: Any]
         ])
-        let reply = try await changeWatch("playlistItems", query: ["part": "snippet"], owner: owner, body: body)
-        let result = try reply.decode(PlaylistVideo.self).snippet
-        guard result.playlistId == list.id, result.resourceId.videoId == video else { throw YouTubeError.invalidResponse }
+        let reply = try await changeWatch("playlistItems", query: ["part": "snippet", "fields": fields],
+                                          owner: owner, body: body)
+        return try reply.decode(PlaylistVideo.self).confirmed(in: list, video: video, existing: false)
+    }
+
+    func removeFromPlaylist(_ list: YouTubePlaylist, video: String, owner: String, entry: WatchPlaylistEntry) async throws {
+        guard list.valid(for: owner), entry.owner == owner, entry.video == video, entry.playlist == list.id else {
+            throw YouTubeError.invalidResponse
+        }
+        _ = try await changeWatch("playlistItems", query: ["id": entry.id], method: "DELETE", owner: owner)
     }
 }

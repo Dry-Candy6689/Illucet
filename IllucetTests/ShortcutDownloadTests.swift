@@ -135,9 +135,6 @@ struct ShortcutDownloadTests {
         #expect(first.state == .waitingForPower)
         #expect(model.URLText == "my unfinished draft")
         #expect(!model.presentsConfiguration)
-        #expect(model.firstRunState.pip?.analyzedFirstVideo == true)
-        #expect(model.firstRunState.pip?.startedFirstDownload == true)
-        #expect(model.firstRunState.pip?.downloadScreensHintShown != true)
         guard case let .admitted(second) = try await model.submitShortcut(request) else {
             Issue.record("Expected the same request to find its job"); return
         }
@@ -238,19 +235,19 @@ struct ShortcutDownloadTests {
         model.saveTask?.cancel()
     }
 
-    @Test @MainActor func foregroundChoiceWaitsForOnboardingAndKeepsDraft() async throws {
+    @Test @MainActor func foregroundChoiceWaitsForConfigurationAndKeepsDraft() async throws {
         let root = temporaryRoot()
         defer { try? FileManager.default.removeItem(at: root) }
         let model = makeModel(root)
         try await model.waitForShortcutStartup()
         model.settings.shortcuts = .init(behavior: .options)
-        model.presentsOnboarding = true
+        model.presentsConfiguration = true
         model.URLText = "unfinished draft"
         let request = SharedLink(id: UUID(), url: DeveloperFixtures.RickURL, createdAt: .now, isShortcutRequest: true)
         model.presentShortcutHandoff(.init(request: request, reason: "Finish setup"))
         #expect(model.shortcutHandoff == nil)
         #expect(model.deferredShortcutHandoffs.count == 1)
-        model.presentsOnboarding = false
+        model.presentsConfiguration = false
         model.presentDeferredShortcutHandoff()
         #expect(model.shortcutHandoff?.id == request.id)
         #expect(model.URLText == "unfinished draft")

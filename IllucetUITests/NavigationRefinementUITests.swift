@@ -50,15 +50,11 @@ final class NavigationRefinementUITests: XCTestCase {
         capture(settings, "iOS Settings opened from the inline permission link")
     }
 
-    func testNotificationTipOffersSettingsWithoutEnablingAnything() {
-        continueAfterFailure = false
-        let app = XCUIApplication()
-        app.launchArguments = ["--ui-testing", "--ui-polish-reset", "--ui-empty-state",
-            "--ui-screen=pip-notifications", "--pip-fast-text", "--ui-light-appearance"]
-        app.launch()
-        XCTAssertTrue(app.buttons["pip.notificationSettings"].waitForExistence(timeout: 14))
-        capture(app, "PiP optional notification tip")
-        app.buttons["pip.notificationSettings"].tap()
+    func testNotificationEventsStayOffUntilRequested() {
+        let app = launch()
+        selectWorkspaceTab("Settings", in: app)
+        scrollUntilHittable("settings.notifications", type: .button, in: app)
+        app.buttons["settings.notifications"].tap()
         XCTAssertTrue(app.navigationBars["Notifications"].waitForExistence(timeout: 4))
         for title in ["Playlist complete", "Retries exhausted", "Download complete", "Failure"] {
             let toggle = app.switches[title]
@@ -67,13 +63,12 @@ final class NavigationRefinementUITests: XCTestCase {
         }
         capture(app, "Notification events start off")
     }
-    private func launch(hints: Bool = false, dark: Bool = false) -> XCUIApplication {
+    private func launch(dark: Bool = false) -> XCUIApplication {
         continueAfterFailure = false
         let app = XCUIApplication()
         app.launchArguments = ["--ui-testing", "--ui-polish-reset", "--ui-empty-state",
-            "--ui-screen=navigation-refinement", "--pip-fast-text", "--ui-reduce-motion",
+            "--ui-screen=navigation-refinement", "--ui-reduce-motion",
             dark ? "--ui-dark-appearance" : "--ui-light-appearance"]
-        if hints { app.launchArguments.append("--ui-selection-hints") }
         app.launch()
         XCTAssertTrue(waitForWorkspaceShell(app, timeout: 15))
         return app
@@ -161,28 +156,6 @@ final class NavigationRefinementUITests: XCTestCase {
             XCTAssertEqual(XCTWaiter.wait(for: [visible], timeout: 4), .completed)
             capture(app, "\(tab) retap returns to the first item")
         }
-    }
-
-    func testSelectionHintsAppearOnceOnEachPageAndBubbleTapDismisses() {
-        let app = launch(hints: true)
-        selectWorkspaceTab("Queue", in: app)
-        let bubble = app.otherElements["pip.companion"]
-        XCTAssertTrue(bubble.waitForExistence(timeout: 3))
-        XCTAssertFalse(app.buttons["Dismiss PiP"].exists)
-        capture(app, "PiP first Queue selection hint")
-        bubble.coordinate(withNormalizedOffset: .init(dx: 0.5, dy: 0.5)).tap()
-        XCTAssertTrue(bubble.waitForNonExistence(timeout: 2))
-        selectWorkspaceTab("Download", in: app)
-        selectWorkspaceTab("Queue", in: app)
-        XCTAssertFalse(bubble.exists)
-        selectWorkspaceTab("History", in: app)
-        XCTAssertTrue(bubble.waitForExistence(timeout: 3))
-        capture(app, "PiP first History selection hint")
-        bubble.coordinate(withNormalizedOffset: .init(dx: 0.5, dy: 0.5)).tap()
-        XCTAssertTrue(bubble.waitForNonExistence(timeout: 2))
-        selectWorkspaceTab("Download", in: app)
-        selectWorkspaceTab("History", in: app)
-        XCTAssertFalse(bubble.exists)
     }
 
     func testIconPickerAndAboutShowVersionOnly() {

@@ -2,13 +2,24 @@ import SwiftUI
 
 struct WatchProfilePicture: View {
     @Environment(\.illucetPalette) private var theme
-    let channel: YouTubeChannel?
-    let profile: WatchChannelProfile?
+    private var channel: YouTubeChannel? { account.channel }
+    private var portrait: WatchAccountPortrait? { account.portrait }
+    @ObservedObject var account: YouTubeAuthorization
     var size: CGFloat = 24
+    var incognito = false
 
     var body: some View {
-        if let channel {
-            WatchAvatar(name: channel.title, source: profile?.channel.id == channel.id ? profile?.picture : nil, size: size)
+        if incognito {
+            Image(systemName: "eyeglasses").font(.system(size: size * 0.57, weight: .semibold))
+                .foregroundStyle(.white).frame(width: size, height: size)
+                .background(Color(white: 0.22), in: Circle()).accessibilityLabel("Incognito")
+        } else if let channel {
+            if let portrait = portrait?.image(for: channel.id) {
+                Image(uiImage: portrait).resizable().scaledToFill()
+                    .frame(width: size, height: size).clipShape(Circle()).accessibilityHidden(true)
+            } else {
+                WatchAvatar(size: size)
+            }
         } else {
             Circle()
                 .fill(LinearGradient(colors: [theme.foregroundAccent.opacity(0.86), .indigo.opacity(0.70)],
@@ -22,6 +33,9 @@ struct WatchProfilePicture: View {
 }
 
 struct WatchProfileView: View {
+    @Environment(\.watchBrowsing) private var browsing
+    @State private var playlistsOwner: String?
+    @State private var coverOwner: String?
     @EnvironmentObject private var model: IllucetAppModel
     @EnvironmentObject private var library: WatchLibrary
     @EnvironmentObject private var actions: WatchActions
@@ -66,7 +80,7 @@ struct WatchProfileView: View {
                             shortcuts
                         }.padding(.horizontal, 16)
                         Divider()
-                        history
+                        if !library.incognito { history }
                         collection.padding(.horizontal, 16)
                     }
                     .frame(maxWidth: 720)
@@ -83,23 +97,34 @@ struct WatchProfileView: View {
                 }.ignoresSafeArea()
             }
             .toolbar(.hidden, for: .navigationBar)
-            .task(id: account.channel?.id) {
+            .task(id: browsing ? account.channel?.id : nil) {
+                guard browsing else { return }
+                if let playlistsOwner, playlistsOwner == account.channel?.id { return }
+                playlistsOwner = nil
                 youtubeLists = []
                 accountError = nil
                 guard let owner = account.channel?.id else { return }
                 do {
                     let page = try await account.playlists(owner: owner, pageToken: nil)
+                    guard !Task.isCancelled, account.channel?.id == owner else { return }
+                    playlistsOwner = owner
                     var seen = Set<String>()
                     youtubeLists = page.items.filter { seen.insert($0.id).inserted }
                 } catch {
                     if !Task.isCancelled { accountError = (error as? YouTubeError ?? .unavailable).localizedDescription }
                 }
             }
-            .task(id: current?.channel.id) {
+            .task(id: browsing ? current?.channel.id : nil) {
+                guard browsing else { return }
+                if let coverOwner, coverOwner == current?.channel.id { return }
+                coverOwner = nil
                 likedCover = nil
                 guard let current, let likes = current.likes else { return }
                 let page = try? await account.playlistItems(likes, owner: current.channel.id, pageToken: nil, coverOnly: true)
-                if !Task.isCancelled, account.channel?.id == current.channel.id { likedCover = page?.items.first }
+                if let page, !Task.isCancelled, account.channel?.id == current.channel.id {
+                    coverOwner = current.channel.id
+                    likedCover = page.items.first
+                }
             }
         }
     }
@@ -126,14 +151,24 @@ struct WatchProfileView: View {
         .buttonStyle(.plain).padding(.trailing, -8)
     }
 
+    private var profileName: String {
+        if library.incognito { return "Incognito" }
+        if let name = current?.channel.title ?? account.channel?.title { return name }
+        return "Guest"
+    }
+
+    private var profileSubtitle: String {
+        if library.incognito { return "Search and watch history are paused" }
+        return current?.handle ?? (account.channel == nil ? "Watching on this device" : "Connected to Flow")
+    }
+
     private var identity: some View {
         HStack(spacing: 17) {
-            WatchProfilePicture(channel: account.channel, profile: current, size: 74)
+            WatchProfilePicture(account: account, size: 74, incognito: library.incognito)
             VStack(alignment: .leading, spacing: 5) {
-                Text(current?.channel.title ?? account.channel?.title ?? "Guest")
+                Text(profileName)
                     .font(.title.bold()).lineLimit(2).minimumScaleFactor(0.72)
-                Text(current?.handle ?? (account.channel == nil ? "Watching on this device" : "Connected to Flow"))
-                    .font(.subheadline).foregroundStyle(.secondary).lineLimit(1)
+                Text(profileSubtitle).font(.subheadline).foregroundStyle(.secondary).lineLimit(2)
             }
             Spacer(minLength: 0)
         }
@@ -143,9 +178,21 @@ struct WatchProfileView: View {
         HStack(spacing: 10) {
             if let channel = account.channel, let url = URL(string: "https://www.youtube.com/channel/" + channel.id) {
                 Link(destination: url) { pill("View channel", primary: true) }
-                Button { browse(.subscriptions) } label: { pill("Subscriptions") }
+            } else if library.incognito {
+                WatchIncognitoControl { enabled in
+                    Button { enabled.wrappedValue = false } label: { pill("Leave Incognito", primary: true) }
+                        .accessibilityIdentifier("watch.leaveIncognito")
+                }
             } else {
-                Button(action: connect) { pill("Sign in", primary: true) }.accessibilityIdentifier("watch.signIn")
+                Button(action: connect) {
+                    pill("Sign in", primary: true)
+                }
+                .accessibilityIdentifier("watch.signIn")
+            }
+            if account.channel != nil {
+                NavigationLink { WatchSubscriptionsView() } label: { pill("Subscriptions") }
+                    .accessibilityIdentifier("watch.subscriptionsList")
+            } else {
                 Button { actions.sheet = .playlists(nil) } label: { pill("My playlists") }
                     .accessibilityIdentifier("watch.profilePlaylists")
             }
@@ -181,20 +228,24 @@ struct WatchProfileView: View {
                     }.padding(16).background(.primary.opacity(0.055), in: RoundedRectangle(cornerRadius: 14))
                 }.padding(.horizontal, 16).buttonStyle(.plain)
             } else {
-                ScrollView(.horizontal) {
-                    LazyHStack(alignment: .top, spacing: 14) {
-                        ForEach(library.history.prefix(16)) { record in
-                            historyCard(record)
-                        }
-                    }.scrollTargetLayout()
-                }
-                .contentMargins(.horizontal, 16, for: .scrollContent)
-                .contentMargins(.vertical, 0, for: .scrollContent)
-                .scrollTargetBehavior(.viewAligned)
-                .scrollIndicators(.hidden)
-                .accessibilityIdentifier("watch.historyShelf")
+                historyShelf
             }
         }
+    }
+
+    private var historyShelf: some View {
+        ScrollView(.horizontal) {
+            LazyHStack(alignment: .top, spacing: 14) {
+                ForEach(library.history.prefix(16)) { record in
+                    historyCard(library.playbackRecord(record.id) ?? record)
+                }
+            }.scrollTargetLayout()
+        }
+        .contentMargins(.horizontal, 16, for: .scrollContent)
+        .contentMargins(.vertical, 0, for: .scrollContent)
+        .scrollTargetBehavior(.viewAligned)
+        .scrollIndicators(.hidden)
+        .accessibilityIdentifier("watch.historyShelf")
     }
 
     private func historyCard(_ record: WatchRecord) -> some View {
@@ -203,7 +254,8 @@ struct WatchProfileView: View {
             Button { playHistory(video) } label: {
                 WatchHistoryPoster(record: record, fixture: fixture).frame(width: 158)
             }
-            .accessibilityLabel(video.title).accessibilityIdentifier("watch.resume.\(video.id)")
+            .accessibilityLabel(video.title).accessibilityValue(record.positionLabel)
+            .accessibilityIdentifier("watch.resume.\(video.id)")
             HStack(alignment: .top, spacing: 1) {
                 Button { playHistory(video) } label: {
                     VStack(alignment: .leading, spacing: 4) {
@@ -311,7 +363,7 @@ struct WatchProfileView: View {
     }
 
     private func count(_ videos: [WatchVideo]) -> String {
-        (videos.count == 1 ? "1 video" : "\(videos.count) videos") + " · On device"
+        (videos.count == 1 ? "1 video" : "\(videos.count) videos") + (library.incognito ? " · Temporary" : " · On device")
     }
 
     private func album(_ name: String, subtitle: String, icon: String, cover: WatchVideo?, picture: URL? = nil) -> some View {

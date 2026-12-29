@@ -1,7 +1,6 @@
 import Foundation
 
 struct FirstRunState: Codable, Equatable, Sendable {
-    var pip: PipLocalState? = nil
     var migratedNightlyUpdateDefault: Bool? = nil
     var pastePermissionTipShown: Bool? = nil
     private(set) var onboardingCompleted: Bool

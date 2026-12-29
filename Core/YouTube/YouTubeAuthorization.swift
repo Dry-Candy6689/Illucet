@@ -11,8 +11,23 @@ enum YouTubePurpose: String, Sendable {
         let base = "https://www.googleapis.com/auth/youtube."
         return self == .upload ? [base + "readonly", base + "upload"] : [base + "readonly"]
     }
+    private static let actionScope = "https://www.googleapis.com/auth/youtube.force-ssl"
+
     func scopes(actions: Bool) -> [String] {
-        self == .watch && actions ? scopes + ["https://www.googleapis.com/auth/youtube.force-ssl"] : scopes
+        self == .watch && actions ? scopes + [Self.actionScope] : scopes
+    }
+
+    /// Google can grant either checkbox independently. The actions scope also
+    /// covers reads, but an earlier grant must never override a read-only choice.
+    func grantedActions(scope: String?, requested: Bool, refreshing: Bool) throws -> Bool {
+        guard let scope else {
+            // A refresh may omit unchanged scopes. Never infer new write access.
+            return self == .watch && requested && refreshing
+        }
+        let granted = Set(scope.split(whereSeparator: \.isWhitespace).map(String.init))
+        let includesActions = self == .watch && granted.contains(Self.actionScope)
+        guard includesActions || granted.isSuperset(of: scopes) else { throw YouTubeError.denied }
+        return requested && includesActions
     }
 }
 
@@ -89,10 +104,13 @@ final class YouTubeAuthorization: ObservableObject {
 
     let purpose: YouTubePurpose
     let api: YouTubeAPI
+    let portrait: WatchAccountPortrait?
     private let storage: any AccountSecureStorage
     private var session: ASWebAuthenticationSession?
     private var presentation: SignInPresentation?
     private var grant: Grant?
+    /// An opaque, local identity for matching user consent across asynchronous operations.
+    var authorizationID: UUID? { grant?.id }
     private var cached: (value: String, expiry: Date)?
     private var refresh: Task<Token, Error>?
     @Published private(set) var channel: YouTubeChannel?
@@ -100,14 +118,27 @@ final class YouTubeAuthorization: ObservableObject {
     @Published private(set) var connecting = false
     @Published private(set) var storageFailed = false
 
-    init(_ purpose: YouTubePurpose, api: YouTubeAPI = .live, storage: (any AccountSecureStorage)? = nil) {
+    init(_ purpose: YouTubePurpose, api: YouTubeAPI = .live, storage: (any AccountSecureStorage)? = nil,
+         portraitDirectory: URL? = nil) {
         self.purpose = purpose
         self.api = api
+        portrait = purpose == .watch ? WatchAccountPortrait(directory: portraitDirectory) : nil
         self.storage = storage ?? KeychainAccountStorage(
             service: (Bundle.main.bundleIdentifier ?? "com.local.illucet") + ".youtube-oauth." + purpose.rawValue
         )
         reload()
     }
+
+    #if DEBUG && targetEnvironment(simulator)
+    /// An isolated presentation fixture. No grant, token or network access.
+    static func previewFlowChannel() -> YouTubeAuthorization {
+        let account = YouTubeAuthorization(.watch, api: .init(send: { _ in throw YouTubeError.denied }),
+                                           storage: PreviewAccountStorage())
+        account.channel = .init(id: "UC0000000000000000000000", title: "Sample channel")
+        account.allowsActions = true
+        return account
+    }
+    #endif
 
     func reload() {
         do {
@@ -130,6 +161,8 @@ final class YouTubeAuthorization: ObservableObject {
             }
             storageFailed = false
         } catch { storageFailed = true }
+        if channel == nil && !storageFailed { portrait?.disconnect() }
+        else { portrait?.restore(for: channel?.id) }
     }
 
     func connect(clientID: String, actions: Bool = false) async throws {
@@ -159,7 +192,7 @@ final class YouTubeAuthorization: ObservableObject {
     func authorize(_ request: YouTubeOAuthRequest, callback: URL) async throws {
         guard request.purpose == purpose else { throw YouTubeError.denied }
         let original = grant
-        let token = try await exchange([
+        let (token, allowed) = try await exchange([
             "client_id": request.clientID, "grant_type": "authorization_code",
             "code": try request.code(from: callback), "code_verifier": request.verifier,
             "redirect_uri": request.redirect
@@ -171,14 +204,16 @@ final class YouTubeAuthorization: ObservableObject {
             throw YouTubeError.channelChanged
         }
         let saved = Grant(id: UUID(), clientID: request.clientID, refreshToken: refreshToken, channel: owner,
-                          actions: request.actions)
+                          actions: allowed)
         do { try storage.write(JSONEncoder().encode(saved)) }
         catch { throw YouTubeError.storage }
         refresh?.cancel()
         refresh = nil
         grant = saved
+        if original == nil { portrait?.disconnect() }
+        portrait?.restore(for: owner.id)
         channel = owner
-        allowsActions = request.actions
+        allowsActions = allowed
         cache(token)
     }
 
@@ -187,6 +222,7 @@ final class YouTubeAuthorization: ObservableObject {
         guard let grant else { return }
         do { try storage.write(Data()) } catch { throw YouTubeError.storage }
         self.grant = nil
+        portrait?.disconnect()
         channel = nil
         allowsActions = false
         refresh?.cancel()
@@ -205,9 +241,19 @@ final class YouTubeAuthorization: ObservableObject {
         if !renew, let cached, cached.expiry > .now { return cached.value }
         if let refresh { return try await refresh.value.access_token }
         let task = Task {
-            let token = try await exchange(["client_id": grant.clientID, "refresh_token": grant.refreshToken,
-                                            "grant_type": "refresh_token"], actions: grant.actions == true)
+            let (token, allowed) = try await exchange([
+                "client_id": grant.clientID, "refresh_token": grant.refreshToken, "grant_type": "refresh_token"
+            ], actions: grant.actions == true, refreshing: true)
             guard self.grant?.id == grant.id else { throw YouTubeError.channelChanged }
+            if grant.actions == true && !allowed {
+                var reduced = grant
+                reduced.actions = false
+                allowsActions = false
+                self.grant = reduced
+                cached = nil
+                do { try storage.write(JSONEncoder().encode(reduced)) }
+                catch { throw YouTubeError.storage }
+            }
             cache(token)
             return token
         }
@@ -216,7 +262,7 @@ final class YouTubeAuthorization: ObservableObject {
         return try await task.value.access_token
     }
 
-    private func exchange(_ fields: [String: String], actions: Bool) async throws -> Token {
+    private func exchange(_ fields: [String: String], actions: Bool, refreshing: Bool = false) async throws -> (Token, Bool) {
         var request = URLRequest(url: URL(string: "https://oauth2.googleapis.com/token")!)
         request.httpMethod = "POST"
         request.setValue("application/x-www-form-urlencoded", forHTTPHeaderField: "Content-Type")
@@ -224,11 +270,8 @@ final class YouTubeAuthorization: ObservableObject {
         let reply = try await api.send(request)
         if reply.response.statusCode == 400 { throw YouTubeError.signIn }
         let token = try reply.decode(Token.self)
-        if let scope = token.scope, !Set(purpose.scopes(actions: actions)).isSubset(of: scope.components(separatedBy: " ")) {
-            throw YouTubeError.denied
-        }
         guard !token.access_token.isEmpty, token.expires_in > 0 else { throw YouTubeError.signIn }
-        return token
+        return (token, try purpose.grantedActions(scope: token.scope, requested: actions, refreshing: refreshing))
     }
 
     /// Recheck both the grant and channel before any user-initiated change.

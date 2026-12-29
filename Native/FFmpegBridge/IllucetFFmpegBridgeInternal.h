@@ -139,6 +139,12 @@ int illucet_write_encoded_packets(
 const char *illucet_container_format_name(IllucetMediaContainer container);
 bool illucet_container_supports_fast_start(IllucetMediaContainer container);
 
+int illucet_set_ogg_cover(
+    AVStream *audio,
+    const AVCodecParameters *image,
+    const AVPacket *packet
+);
+
 void illucet_apply_metadata(
     AVFormatContext *output,
     const AVFormatContext *input,

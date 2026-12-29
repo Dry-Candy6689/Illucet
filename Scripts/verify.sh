@@ -15,6 +15,7 @@ static() {
     python3 "$ROOT/Scripts/tests/test_verify_project_state.py"
     python3 "$ROOT/Scripts/tests/test_verify_branding.py"
     python3 "$ROOT/Scripts/tests/test_verify_public_package.py"
+    python3 "$ROOT/Scripts/tests/test_prune_python_runtime.py"
     python3 "$ROOT/Scripts/tests/test_restore_runtime_dependencies.py"
     python3 "$ROOT/Scripts/tests/test_sanitize_python_package_metadata.py"
     python3 "$ROOT/Scripts/verify-branding.py"
@@ -98,6 +99,12 @@ elif sys.argv[3] != "0":
                 "channel": "testAuthorizedPublicCreatorPages",
                 "search": "testAuthorizedCreatorSearch",
                 "shorts": "authorizedShortsBuffer()",
+                "adaptive": "guestMixedFeed()",
+                "opening": "guestOpeningAfterCooldown()",
+                "swipe": "testAuthorizedShortSwipes",
+                "shelf": "testAuthorizedColdHomeShortsAndComments",
+                "resume": "testAuthorizedPausedMovieReturns",
+                "discussion": "authorizedWatchDiscussion()",
                 "watch-stream": "authorizedWatchStream()",
                 "watch-download": "authorizedWatchDownload()",
                 "benchmark": "authorizedDownloadBenchmark()"}.get(
@@ -133,10 +140,25 @@ live_test() {
     elif [[ "$live_kind" == "search" ]]; then
         live_method="WatchAndUploadUITests/testAuthorizedCreatorSearch"
         target="IllucetUITests"
+    elif [[ "$live_kind" == "shelf" ]]; then
+        live_method="WatchAndUploadUITests/testAuthorizedColdHomeShortsAndComments"
+        target="IllucetUITests"
+    elif [[ "$live_kind" == "resume" ]]; then
+        live_method="WatchAndUploadUITests/testAuthorizedPausedMovieReturns"
+        target="IllucetUITests"
+    elif [[ "$live_kind" == "swipe" ]]; then
+        live_method="WatchAndUploadUITests/testAuthorizedShortSwipes"
+        target="IllucetUITests"
     elif [[ "$live_kind" == "shorts" ]]; then
         live_method="WatchTests/authorizedShortsBuffer()"
+    elif [[ "$live_kind" == "adaptive" ]]; then
+        live_method="AdaptivePlaybackEngineTests/guestMixedFeed()"
+    elif [[ "$live_kind" == "opening" ]]; then
+        live_method="AdaptivePlaybackEngineTests/guestOpeningAfterCooldown()"
     elif [[ "$live_kind" == "watch-download" ]]; then
         live_method="WatchTests/authorizedWatchDownload()"
+    elif [[ "$live_kind" == "discussion" ]]; then
+        live_method="WatchTests/authorizedWatchDiscussion()"
     elif [[ "$live_kind" == "watch-stream" ]]; then
         live_method="WatchTests/authorizedWatchStream()"
     fi
@@ -171,7 +193,7 @@ source, destination, config, kind = sys.argv[1:]
 shutil.copy2(source, destination)
 with open(destination, "rb") as stream:
     run = plistlib.load(stream)
-tests = run.get("IllucetUITests" if kind in ("watch", "feed", "channel", "search") else "IllucetTests")
+tests = run.get("IllucetUITests" if kind in ("watch", "feed", "channel", "search", "swipe", "shelf", "resume") else "IllucetTests")
 if not isinstance(tests, dict) or not isinstance(tests.get("EnvironmentVariables"), dict):
     raise SystemExit(".xctestrun is missing test EnvironmentVariables")
 if kind == "watch":
@@ -182,8 +204,31 @@ elif kind == "feed":
         tests["EnvironmentVariables"]["ILLUCET_CHANNEL_LIVE"] = "1"
 elif kind == "channel":
     tests["EnvironmentVariables"]["ILLUCET_CHANNEL_PAGES_LIVE"] = "1"
-elif kind in ("search", "shorts"):
+elif kind in ("search", "shorts", "swipe", "shelf", "resume", "discussion"):
     tests["EnvironmentVariables"]["ILLUCET_" + kind.upper() + "_LIVE"] = "1"
+    if kind == "shelf" and "ILLUCET_SHELF_SHORT_ID" in os.environ:
+        import re
+        clip = os.environ["ILLUCET_SHELF_SHORT_ID"]
+        if not re.fullmatch(r"[A-Za-z0-9_-]{11}", clip) or clip in {
+                "YE7VzlLtp-4", "IObVISRDfvM", "_9Jn2j6tcO0", "zHRSYjrXkb4", "NhM-Y89s8yo"}:
+            raise SystemExit("Supply one distinct public Short ID for the fourth tile.")
+        tests["EnvironmentVariables"]["ILLUCET_SHELF_SHORT_ID"] = clip
+        for flag in ("ILLUCET_SHELF_LOSS", "ILLUCET_SHELF_REPLAY"):
+            if os.environ.get(flag) == "1":
+                tests["EnvironmentVariables"][flag] = "1"
+        delay = os.environ.get("ILLUCET_SHELF_TAP_MS")
+        if delay is not None:
+            if not re.fullmatch(r"[0-9]{1,4}", delay) or int(delay) > 3000:
+                raise SystemExit("Select the tile between 0 and 3000 milliseconds after Home loads.")
+            tests["EnvironmentVariables"]["ILLUCET_SHELF_TAP_MS"] = delay
+    if kind == "resume" and os.environ.get("ILLUCET_RESUME_LOCK") == "1":
+        tests["EnvironmentVariables"]["ILLUCET_RESUME_LOCK"] = "1"
+    if kind == "resume" and os.environ.get("ILLUCET_RESUME_REMOTE") == "1":
+        tests["EnvironmentVariables"]["ILLUCET_RESUME_REMOTE"] = "1"
+elif kind in ("adaptive", "opening"):
+    tests["EnvironmentVariables"]["ILLUCET_WATCH_STREAM_LIVE"] = "1"
+    flag = "ILLUCET_SHORTS_LIVE" if kind == "adaptive" else "ILLUCET_OPENING_PROBE"
+    tests["EnvironmentVariables"][flag] = "1"
 elif kind == "watch-download":
     tests["EnvironmentVariables"]["ILLUCET_WATCH_DOWNLOAD_LIVE"] = "1"
 elif kind == "watch-stream":
@@ -279,6 +324,8 @@ case "$MODE" in
             '-skip-testing:IllucetTests/EmbeddedRuntimeTests/authorizedRedditGuestBrowser()' \
             '-skip-testing:IllucetTests/DownloadCoordinatorTests/authorizedLocalProofTokenDownload()' \
             '-skip-testing:IllucetTests/DownloadCoordinatorTests/authorizedMultiSiteDownloadSmoke()' \
+            '-skip-testing:IllucetTests/AdaptivePlaybackEngineTests/guestOpeningAfterCooldown()' \
+            '-skip-testing:IllucetTests/AdaptivePlaybackEngineTests/guestMixedFeed()' \
             '-skip-testing:IllucetTests/WatchTests/authorizedShortsBuffer()' \
             '-skip-testing:IllucetTests/WatchTests/authorizedWatchDownload()' \
             '-skip-testing:IllucetTests/WatchTests/authorizedWatchStream()' \
@@ -307,20 +354,44 @@ case "$MODE" in
         live_test feed
         ;;
     channel-live)
-        [[ "${ILLUCET_CHANNEL_PAGES_LIVE:-0}" == 1 ]] || fail "set ILLUCET_CHANNEL_PAGES_LIVE=1 to opt in to read-only Veritasium channel pages"
+        [[ "${ILLUCET_CHANNEL_PAGES_LIVE:-0}" == 1 ]] || fail "set ILLUCET_CHANNEL_PAGES_LIVE=1 to check public Veritasium, MKBHD and The Studio channel pages"
         live_test channel
         ;;
     search-live)
         [[ "${ILLUCET_SEARCH_LIVE:-0}" == 1 ]] || fail "set ILLUCET_SEARCH_LIVE=1 to opt in to public search and creator results"
         live_test search
         ;;
+    shelf-live)
+        [[ "${ILLUCET_SHELF_LIVE:-0}" == 1 ]] || fail "set ILLUCET_SHELF_LIVE=1 for guest Home, Shorts and comments"
+        live_test shelf
+        ;;
+    resume-live)
+        [[ "${ILLUCET_RESUME_LIVE:-0}" == 1 ]] || fail "set ILLUCET_RESUME_LIVE=1 for guest pause and resume"
+        live_test resume
+        ;;
+    swipe-live)
+        [[ "${ILLUCET_SWIPE_LIVE:-0}" == 1 ]] || fail "set ILLUCET_SWIPE_LIVE=1 to opt in to three public Shorts in the guest pager"
+        live_test swipe
+        ;;
     shorts-live)
         [[ "${ILLUCET_SHORTS_LIVE:-0}" == 1 ]] || fail "set ILLUCET_SHORTS_LIVE=1 to opt in to buffering three public Shorts"
         live_test shorts
         ;;
+    adaptive-live)
+        [[ "${ILLUCET_SHORTS_LIVE:-0}" == 1 && "${ILLUCET_WATCH_STREAM_LIVE:-0}" == 1 ]] || fail "set ILLUCET_SHORTS_LIVE=1 and ILLUCET_WATCH_STREAM_LIVE=1 for guest mixed playback"
+        live_test adaptive
+        ;;
+    opening-live)
+        [[ "${ILLUCET_OPENING_PROBE:-0}" == 1 && "${ILLUCET_WATCH_STREAM_LIVE:-0}" == 1 ]] || fail "set ILLUCET_OPENING_PROBE=1 and ILLUCET_WATCH_STREAM_LIVE=1 for guest playback after a simulated rate limit"
+        live_test opening
+        ;;
     watch-download-live)
         [[ "${ILLUCET_WATCH_DOWNLOAD_LIVE:-0}" == 1 ]] || fail "set ILLUCET_WATCH_DOWNLOAD_LIVE=1 to opt in to a guest Big Buck Bunny download from Watch"
         live_test watch-download
+        ;;
+    discussion-live)
+        [[ "${ILLUCET_DISCUSSION_LIVE:-0}" == 1 ]] || fail "set ILLUCET_DISCUSSION_LIVE=1 for guest comment and reply checks"
+        live_test discussion
         ;;
     watch-stream-live)
         [[ "${ILLUCET_WATCH_STREAM_LIVE:-0}" == 1 ]] || fail "set ILLUCET_WATCH_STREAM_LIVE=1 to opt in to public Big Buck Bunny stream playback"
@@ -339,6 +410,6 @@ case "$MODE" in
         live_test account
         ;;
     *)
-        fail "usage: Scripts/verify.sh {static|quick|simulator|live|benchmark|part13-live|updater-live|account-live|watch-live|feed-live|search-live|shorts-live|channel-live|watch-stream-live|watch-download-live}"
+        fail "usage: Scripts/verify.sh {static|quick|simulator|live|benchmark|part13-live|updater-live|account-live|watch-live|feed-live|search-live|shorts-live|adaptive-live|opening-live|shelf-live|resume-live|discussion-live|swipe-live|channel-live|watch-stream-live|watch-download-live}"
         ;;
 esac

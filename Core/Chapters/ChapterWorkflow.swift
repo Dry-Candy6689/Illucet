@@ -71,7 +71,17 @@ final class ChapterWorkflow: @unchecked Sendable {
                 chapters: []
             )
         }
-        let expected = chapters.isEmpty ? inputProbe.chapters : chapters
+        var expected = chapters.isEmpty ? inputProbe.chapters : chapters
+        // Ogg stores starts only. A creator chapter that runs to the end
+        // ends at the verified audio duration, including codec padding.
+        if plan.mode == .audioOnly, plan.container == .ogg, resolvedChapters == nil,
+           let last = chapters.last, let duration = metadata.durationSeconds,
+           abs(last.endSeconds - duration) <= 0.002, let audioEnd = inputProbe.durationSeconds,
+           audioEnd > last.startSeconds {
+            expected[expected.count - 1] = MediaChapter(
+                title: last.title, startSeconds: last.startSeconds, endSeconds: audioEnd
+            )
+        }
         let destination = temporaryRoot.appending(
             path: "output-chapters.\(plan.fileExtension)"
         )

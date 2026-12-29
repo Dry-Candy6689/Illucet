@@ -120,12 +120,18 @@ struct FloatingTabMetrics<Tab: Equatable> {
     let middleWidth: CGFloat
     private let physicalTabs: [Tab]
     private let hasCenter: Bool
+    private let wide: Tab?
 
     init(width: CGFloat, rightToLeft: Bool, tabs: [Tab], primary: Tab? = nil) {
         self.width = max(0, width)
-        physicalTabs = rightToLeft ? tabs.reversed() : tabs
-        hasCenter = tabs.count % 2 == 1 && tabs[tabs.count / 2] == primary
-        let count = CGFloat(max(1, tabs.count))
+        // Flow occupies the two leading slots. Use the same slots for hit
+        // testing in both directions, while rendering one accessible button.
+        let expands = primary != nil && tabs.count == 4 && tabs[1] == primary
+        wide = expands ? tabs.first : nil
+        let slots = expands ? [tabs[0]] + tabs : tabs
+        physicalTabs = rightToLeft ? slots.reversed() : slots
+        hasCenter = primary != nil && slots.count % 2 == 1 && slots[slots.count / 2] == primary
+        let count = CGFloat(max(1, slots.count))
         let usable = max(0, width - spacing * (count - 1))
         let scale: CGFloat = hasCenter ? min(1, max(0, (usable - 44 * count) / 26)) : 0
         inset = 4 * scale
@@ -133,8 +139,17 @@ struct FloatingTabMetrics<Tab: Equatable> {
         middleWidth = sideWidth + 18 * scale
     }
 
+    func isLauncher(_ tab: Tab) -> Bool { tab == wide }
+
+    func itemWidth(_ tab: Tab) -> CGFloat {
+        if tab == wide { return 2 * sideWidth + spacing }
+        if hasCenter && tab == physicalTabs[physicalTabs.count / 2] { return middleWidth }
+        return sideWidth
+    }
+
     func center(of tab: Tab) -> CGFloat {
         guard let index = physicalTabs.firstIndex(of: tab) else { return width / 2 }
+        if tab == wide { return index == 0 ? itemWidth(tab) / 2 : width - itemWidth(tab) / 2 }
         if hasCenter && index == physicalTabs.count / 2 { return width / 2 }
         let shift = index > physicalTabs.count / 2 ? middleWidth - sideWidth + 2 * inset : 0
         return sideWidth / 2 + CGFloat(index) * (sideWidth + spacing) + shift
@@ -142,6 +157,13 @@ struct FloatingTabMetrics<Tab: Equatable> {
 
     func highlightWidth(at x: CGFloat) -> CGFloat {
         guard hasCenter else { return sideWidth }
+        if let wide {
+            let offset = center(of: wide) - width / 2
+            if abs(offset) > 0, (x - width / 2) * offset >= 0 {
+                let fraction = min(1, (x - width / 2) / offset)
+                return middleWidth + fraction * (itemWidth(wide) - middleWidth)
+            }
+        }
         let distance = (middleWidth + sideWidth) / 2 + inset + spacing
         let fraction = max(0, 1 - abs(x - width / 2) / distance)
         return sideWidth + fraction * (middleWidth - sideWidth)
@@ -167,7 +189,6 @@ struct IllucetFloatingTabBar<Tab: FloatingTab>: View {
     let items: [Tab]
     let selected: Tab
     var prominent: Tab?
-    var settingsAnchor: Tab?
     var badge: QueueTabBadge?
     var profileTab: Tab?
     var picture: WatchProfilePicture?
@@ -219,7 +240,9 @@ struct IllucetFloatingTabBar<Tab: FloatingTab>: View {
         return HStack(spacing: metrics.spacing) {
             ForEach(items) { tab in
                 let primary = tab == prominent
-                VStack(spacing: primary ? 3 : 5) {
+                let launcher = metrics.isLauncher(tab)
+                let layout = launcher ? AnyLayout(HStackLayout(spacing: 7)) : AnyLayout(VStackLayout(spacing: primary ? 3 : 5))
+                layout {
                     Group {
                         if tab == profileTab, let picture {
                             picture
@@ -238,11 +261,18 @@ struct IllucetFloatingTabBar<Tab: FloatingTab>: View {
                             }
                         }
                     if !iconsOnly {
-                        brandedText(tab.displayName).font(primary ? .caption.bold() : .caption2.weight(.semibold))
+                        brandedText(tab.displayName)
+                            .font(launcher ? .headline.bold() : primary ? .caption.bold() : .caption2.weight(.semibold))
                             .lineLimit(1).minimumScaleFactor(0.7).dynamicTypeSize(...DynamicTypeSize.xLarge)
                     }
                 }
-                .frame(width: primary ? metrics.middleWidth : metrics.sideWidth, height: itemHeight)
+                .frame(width: metrics.itemWidth(tab), height: itemHeight)
+                .background {
+                    if launcher && previewTab != tab {
+                        RoundedRectangle(cornerRadius: 20, style: .continuous)
+                            .fill(theme.foregroundAccent.opacity(0.085))
+                    }
+                }
                 .background {
                     if primary {
                         let rim = RoundedRectangle(cornerRadius: 20, style: .continuous)
@@ -259,9 +289,8 @@ struct IllucetFloatingTabBar<Tab: FloatingTab>: View {
                     }
                 }
                 .padding(.horizontal, primary ? metrics.inset : 0)
-                .foregroundStyle(previewTab == tab ? theme.foregroundAccent : iconsOnly ? Color.primary : .secondary)
+                .foregroundStyle(previewTab == tab ? theme.foregroundAccent : (iconsOnly || launcher) ? Color.primary : .secondary)
                 .contentShape(Rectangle())
-                .pipAnchor(.settingsTab, active: tab == settingsAnchor)
                 .onTapGesture { select(tab) }
                 .accessibilityElement(children: .ignore)
                 .accessibilityAddTraits(.isButton)
@@ -326,9 +355,7 @@ struct IllucetFloatingTabBar<Tab: FloatingTab>: View {
     @ViewBuilder
     private func queueBadge(_ badge: QueueTabBadge) -> some View {
         if badge == .completed {
-            Circle().fill(theme.foregroundAccent)
-                .frame(width: 10, height: 10)
-                .overlay(Circle().stroke(theme.raisedCard, lineWidth: 2))
+            QueueCompletionDot()
         } else {
             Image(systemName: badge.systemImage)
                 .font(.system(size: 10, weight: .heavy))
@@ -360,5 +387,16 @@ private struct TabBarPressGesture: UIGestureRecognizerRepresentable {
 
     func handleUIGestureRecognizerAction(_ recognizer: UILongPressGestureRecognizer, context: Context) {
         action(recognizer.state, context.converter.localLocation)
+    }
+}
+
+struct QueueCompletionDot: View {
+    @Environment(\.illucetPalette) private var theme
+
+    var body: some View {
+        Circle().fill(theme.foregroundAccent)
+            .frame(width: 10, height: 10)
+            .overlay(Circle().stroke(theme.raisedCard, lineWidth: 2))
+            .accessibilityHidden(true)
     }
 }

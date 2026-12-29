@@ -663,7 +663,7 @@ struct MediaConversionTests {
         defer { try? FileManager.default.removeItem(at: root) }
         let fixtures = try generateFixtures(in: root)
         let processor = NativeFFmpegMediaProcessor()
-        let codecs: [AudioCodecPreference] = [.aac, .alac, .flac]
+        let codecs: [AudioCodecPreference] = [.aac, .alac, .flac, .opus, .vorbis]
 
         for codec in codecs {
             let capability = try #require(
@@ -677,7 +677,8 @@ struct MediaConversionTests {
                 )
                 let settings = AudioEncodingSettings(
                     codec: capability.nativeCodec,
-                    bitRate: capability.isLossless ? nil : 128_000,
+                    bitRate: capability.rateControls.contains(.bitRate) ? 128_000 : nil,
+                    quality: codec == .vorbis ? AudioEncodingQuality(value: 75) : nil,
                     sampleRate: nil,
                     channelLayout: .preserve,
                     loudnessNormalization: nil
@@ -1290,6 +1291,21 @@ struct MediaConversionTests {
             withIntermediateDirectories: true
         )
         return root
+    }
+
+    func audioSourceFixture(opus: Bool) async throws -> Data {
+        let root = try makeRoot("OriginalAudio")
+        defer { try? FileManager.default.removeItem(at: root) }
+        let fixtures = try generateFixtures(in: root)
+        guard opus else { return try Data(contentsOf: fixtures.audio) }
+        let webM = root.appending(path: "audio.webm")
+        let settings = AudioEncodingSettings(codec: .opus, bitRate: 128_000, sampleRate: nil,
+            channelLayout: .preserve, loudnessNormalization: nil)
+        _ = try await NativeFFmpegMediaProcessor().process(
+            request(input: fixtures.audio, output: webM, container: .webM, settings: settings,
+                expectedExtension: "webm", expectedSampleRate: 48_000, expectedChannels: 2)
+        ) { _ in }
+        return try Data(contentsOf: webM)
     }
 
     private func generateFixtures(

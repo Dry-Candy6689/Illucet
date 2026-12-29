@@ -444,21 +444,26 @@ def _dispatch_request(request_json: str) -> str:
         return _quickjs_spin()
     if action == "extract_metadata":
         return _extract_metadata(request)
-    if action in ("watch_search", "watch_results", "watch_search_playlist", "watch_channel", "watch_details", "watch_stream"):
+    if action in ("watch_search", "watch_results", "watch_search_playlist", "watch_channel", "watch_details",
+                  "watch_stream", "watch_caption"):
         try:
             function = {"watch_search": illucet_ytdlp_extractor.watch_search,
                         "watch_results": illucet_watch_search.results,
                         "watch_search_playlist": illucet_watch_search.playlist,
                         "watch_channel": illucet_watch_channel.watch_channel,
                         "watch_details": illucet_ytdlp_extractor.watch_details,
+                        "watch_caption": illucet_ytdlp_extractor.watch_caption,
                         "watch_stream": illucet_ytdlp_extractor.watch_stream}[action]
+            if action == "watch_stream":
+                return _envelope(action, function(request, emit_event=_event))
             return _envelope(action, function(request))
         except illucet_ytdlp_provider.IllucetProviderCancelled:
             raise IllucetCancelled("Watch request cancelled.") from None
         except illucet_ytdlp_extractor.SafeExtractionFailure as error:
             return _error_envelope(action, error)
         except Exception as error:
-            return _error_envelope(action, illucet_ytdlp_extractor.classify_extraction_error(error))
+            return _error_envelope(action, illucet_ytdlp_extractor.classify_extraction_error(
+                error, playback=action == "watch_stream"))
     if action == "extract_playlist":
         return _extract_playlist(request)
     if action == "resolve_streams":
@@ -469,6 +474,22 @@ def _dispatch_request(request_json: str) -> str:
         return _resolve_hls_playlist_plan(request)
 
     raise ValueError(f"Unsupported bridge action: {action!r}")
+
+
+def handle_public_watch_request(request_json: str) -> str:
+    """Independent public reads can overlap socket waits. No account, files or engine preferences."""
+    request = json.loads(request_json)
+    if not isinstance(request, dict):
+        raise ValueError("Invalid public read")
+    action = request.get("action")
+    # The offline delay proof exercises the same cancellation and shutdown path.
+    if action == "delay" and not set(request) - {"action", "steps", "interval"}:
+        return _delay(request)
+    if action not in ("watch_stream", "watch_details", "watch_caption", "watch_search"):
+        raise ValueError("Unsupported public read")
+    # These readers check their exact argument lists. Bypass the
+    # general dispatcher setup that accepts per-download account options.
+    return _dispatch_request(request_json)
 
 
 def handle_request(request_json: str) -> str:

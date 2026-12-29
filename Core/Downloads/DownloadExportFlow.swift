@@ -78,7 +78,7 @@ actor DownloadExportFlow {
             fileExtension: fileExtension,
             folderBookmark: folderBookmark,
             relativeDirectory:
-                job.batchMembership?.relativeOutputDirectory
+                job.relativeOutputDirectory
         )
         guard preflight.hasCollision, let desiredURL = preflight.desiredURL else {
             return .proceed(defaultHandling)
@@ -116,7 +116,7 @@ actor DownloadExportFlow {
                 title: job.title,
                 assetKind: assetKind,
                 relativeDirectory:
-                    job.batchMembership?.relativeOutputDirectory
+                    job.relativeOutputDirectory
             )
         } catch let ExportError.duplicateDecisionRequired(desiredURL) {
             let resolution = try await requestDuplicateResolution(
@@ -136,7 +136,7 @@ actor DownloadExportFlow {
                     title: job.title,
                     assetKind: assetKind,
                     relativeDirectory:
-                        job.batchMembership?.relativeOutputDirectory
+                        job.relativeOutputDirectory
                 )
             case .skip:
                 return Self.duplicateSkippedResult
@@ -165,7 +165,7 @@ actor DownloadExportFlow {
                 videoID: job.videoID,
                 jobID: job.id,
                 relativeDirectory:
-                    job.batchMembership?.relativeOutputDirectory
+                    job.relativeOutputDirectory
             )
         } catch let ExportError.duplicateDecisionRequired(desiredURL) {
             let resolution = try await requestDuplicateResolution(
@@ -184,7 +184,7 @@ actor DownloadExportFlow {
                     videoID: job.videoID,
                     jobID: job.id,
                     relativeDirectory:
-                        job.batchMembership?.relativeOutputDirectory
+                        job.relativeOutputDirectory
                 )
             case .skip:
                 return Self.duplicateSkippedResult
@@ -213,7 +213,7 @@ actor DownloadExportFlow {
                 title: job.title,
                 assetKind: .video,
                 relativeDirectory:
-                    job.batchMembership?.relativeOutputDirectory
+                    job.relativeOutputDirectory
             )
         } catch let ExportError.duplicateDecisionRequired(desiredURL) {
             let resolution = try await requestDuplicateResolution(
@@ -233,7 +233,7 @@ actor DownloadExportFlow {
                     title: job.title,
                     assetKind: .video,
                     relativeDirectory:
-                        job.batchMembership?.relativeOutputDirectory
+                        job.relativeOutputDirectory
                 )
             case .skip:
                 return Self.duplicateSkippedResult
@@ -278,7 +278,7 @@ actor DownloadExportFlow {
             duplicateHandling: handling,
             videoID: job.videoID,
             relativeDirectory:
-                job.batchMembership?.relativeOutputDirectory
+                job.relativeOutputDirectory
         )
         switch outcome {
         case .duplicateSkipped:
@@ -369,7 +369,7 @@ actor DownloadExportFlow {
                 duplicateHandling: handling,
                 videoID: job.videoID,
                 relativeDirectory:
-                    job.batchMembership?.relativeOutputDirectory
+                    job.relativeOutputDirectory
             ) {
             case .duplicateSkipped:
                 return SubtitleFileSetExport(
@@ -416,7 +416,7 @@ actor DownloadExportFlow {
                 duplicateHandling: duplicateHandling,
                 videoID: job.videoID,
                 relativeDirectory:
-                    job.batchMembership?.relativeOutputDirectory
+                    job.relativeOutputDirectory
             )
         } catch let ExportError.duplicateDecisionRequired(desiredURL) {
             let resolution = try await requestDuplicateResolution(
@@ -433,7 +433,7 @@ actor DownloadExportFlow {
                     duplicateHandling: handling,
                     videoID: job.videoID,
                     relativeDirectory:
-                        job.batchMembership?.relativeOutputDirectory
+                        job.relativeOutputDirectory
                 )
             case .skip:
                 return Self.duplicateSkippedResult
@@ -601,10 +601,8 @@ actor DownloadExportFlow {
         shareRequest: SharePresentationRequest?,
         notifyDownloadComplete: Bool
     ) async {
-        if let time = await notifications.routeCompletion(
-            job: job, notifyWhenBackgrounded: notifyDownloadComplete
-        ) {
-            eventSink(.foregroundCompletion(jobID: job.id, at: time))
+        if !job.isFlowDownload {
+            _ = await notifications.routeCompletion(job: job, notifyWhenBackgrounded: notifyDownloadComplete)
         }
         await diagnostics.record(
             .info,
@@ -655,7 +653,7 @@ actor DownloadExportFlow {
                 fileExtension: item.sourceURL.pathExtension,
                 folderBookmark: folderBookmark,
                 relativeDirectory:
-                    job.batchMembership?.relativeOutputDirectory
+                    job.relativeOutputDirectory
             )
             guard preflight.hasCollision,
                   let desiredURL = preflight.desiredURL

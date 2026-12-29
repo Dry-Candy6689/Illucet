@@ -234,7 +234,7 @@ extension IllucetAppModel {
     func pauseAll() {
         Task {
             let held = await batchController.holdAdmissions()
-            await coordinator.pauseAll()
+            await coordinator.pauseAll(includingFlow: false)
             for id in held { await batchController.pause(id) }
         }
     }
@@ -248,7 +248,7 @@ extension IllucetAppModel {
                 for batch in pausedBatches {
                     group.addTask { await batchController.resume(batch.id) }
                 }
-                group.addTask { await coordinator.resumeAll() }
+                group.addTask { await coordinator.resumeAll(includingFlow: false) }
             }
         }
     }
@@ -270,7 +270,7 @@ extension IllucetAppModel {
             for batch in activeBatches {
                 await batchController.cancel(batch.id)
             }
-            await coordinator.cancelAll()
+            await coordinator.cancelAll(includingFlow: false)
         }
     }
 
@@ -280,7 +280,7 @@ extension IllucetAppModel {
             for batch in terminalBatches {
                 await batchController.remove(batch.id)
             }
-            await coordinator.clearCompleted()
+            await coordinator.clearCompleted(includingFlow: false)
         }
     }
 
@@ -316,8 +316,9 @@ extension IllucetAppModel {
         let bookmark = snapshot.filesFolderBookmark
         let result: HistoryFileRemoval.Result?
         if includingFiles {
+            let resolver = outputResolver
             result = await Task.detached(priority: .userInitiated) {
-                HistoryFileRemoval.remove(records: records, folderBookmark: bookmark)
+                HistoryFileRemoval.remove(records: records, folderBookmark: bookmark, resolver: resolver)
             }.value
         } else { result = nil }
         let removed = result?.removedRecordIDs ?? ids

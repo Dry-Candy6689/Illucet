@@ -75,6 +75,14 @@ private struct RawPythonBridgeEvent: Decodable {
 final class PythonEventRecorder: @unchecked Sendable {
     private let lock = NSLock()
     private var storedEvents: [PythonBridgeEvent] = []
+    // Ephemeral page data belongs to just the request that produced it.
+    // Never add these messages to the diagnostics ring.
+    private var countObservers = [UInt64: @Sendable (String, Int64?, Int64?) -> Void]()
+
+    func observeWatchCounts(_ requestID: UInt64, receive: (@Sendable (String, Int64?, Int64?) -> Void)?) {
+        lock.withLock { countObservers[requestID] = receive }
+    }
+
     private var assetObservers: [UUID: (UUID, @Sendable (Int64, Int64?) -> Void)] = [:]
 
     func observeAssetProgress(jobID: UUID, _ callback: @escaping @Sendable (Int64, Int64?) -> Void) -> UUID {
@@ -92,6 +100,17 @@ final class PythonEventRecorder: @unchecked Sendable {
             return
         }
 
+        if raw.kind == "watch_counts" {
+            guard case let .string(id) = raw.payload["id"],
+                  let receive = lock.withLock({ countObservers[requestID] }) else { return }
+            func count(_ key: String) -> Int64? {
+                guard case let .number(value) = raw.payload[key], value >= 0, value < 9_007_199_254_740_992 else { return nil }
+                return Int64(exactly: value)
+            }
+            let likes = count("likes"), comments = count("comments")
+            if likes != nil || comments != nil { receive(id, likes, comments) }
+            return
+        }
         if raw.kind == "asset_progress",
            case let .string(jobID) = raw.payload["job_id"],
            case let .number(bytes) = raw.payload["bytes"], bytes.isFinite, bytes >= 0, bytes < Double(Int64.max) {

@@ -194,6 +194,20 @@ extension UpdateStatus {
         message = nil
     }
 
+    /// Startup assumes the bundled runtime until the installed package is verified.
+    /// Recover only a matching offer, never an installed version from the snapshot.
+    mutating func restoreInstalledOffer(from saved: Self, channel: UpdateChannel) {
+        guard state == .idle, let activeChannel, saved.activeChannel == activeChannel,
+              saved.activeYTDLPVersion == activeYTDLPVersion, saved.activeEJSVersion == activeEJSVersion,
+              saved.state == .updateAvailable, saved.lastCheckedChannel == channel,
+              let offer = saved.availableRelease, offer.channel == channel,
+              offer.isInstallable(over: self) else { return }
+        lastCheckedAt = saved.lastCheckedAt
+        lastCheckedChannel = channel
+        availableRelease = offer
+        state = .updateAvailable
+    }
+
     /// Conservative snapshot projection; runtime startup replaces these labels
     /// with verified active-generation facts before presenting the workspace.
     var reconciledWithBundledRuntime: Self {

@@ -690,3 +690,57 @@ extension DeveloperFixtures {
     }()
 }
 #endif
+
+#if DEBUG && targetEnvironment(simulator)
+import AVFoundation
+import CoreImage
+
+extension DeveloperFixtures {
+    /// Tiny local movies exercise the real AVPlayer path with no account or network.
+    static func offlineMovies(in directory: URL, includeMissing: Bool = false) async throws -> [HistoryRecord] {
+        let folder = directory.appending(path: "Flow/" + UUID().uuidString)
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        var records: [HistoryRecord] = []
+        let context = CIContext(options: [.useSoftwareRenderer: true])
+        let created = Date.now
+        for (index, title) in ["Morning", "Interlude", "Evening"].enumerated() {
+            let url = folder.appending(path: title + ".mp4")
+            let writer = try AVAssetWriter(outputURL: url, fileType: .mp4)
+            let input = AVAssetWriterInput(mediaType: .video, outputSettings: [
+                AVVideoCodecKey: AVVideoCodecType.h264, AVVideoWidthKey: 320, AVVideoHeightKey: 180
+            ])
+            let format = CVPixelBufferCreationAttributes(pixelFormatType: .init(rawValue: kCVPixelFormatType_32BGRA),
+                                                          size: .init(width: 320, height: 180))
+            let receiver = writer.inputPixelBufferReceiver(for: input, pixelBufferAttributes: format)
+            try writer.start()
+            writer.startSession(atSourceTime: .zero)
+            let frame = try CVMutablePixelBuffer(format)
+            let fill = CIImage(color: CIColor(red: 0.12 + 0.2 * CGFloat(index), green: 0.35, blue: 0.6))
+            frame.withUnsafeBuffer { context.render(fill, to: $0) }
+            let immutable = CVReadOnlyPixelBuffer(frame)
+            for second in 0..<(index == 1 ? 4 : 60) {
+                try await receiver.append(immutable, with: CMTime(value: Int64(second), timescale: 1))
+            }
+            receiver.finish()
+            await writer.finishWriting()
+            if let error = writer.error { throw error }
+            let id = "localclip0\(index)"
+            let stamp = created.addingTimeInterval(-Double(index))
+            var job = DownloadJob(id: UUID(), sourceURL: RickURL, videoID: id, title: title, channel: "Local examples",
+                createdAt: stamp, updatedAt: stamp, configuration: .standard, state: .completed, stage: .complete,
+                progress: .zero, priority: 0, retryCount: 0, maximumRetries: 0, selectedFormatIDs: [], fromFlow: true)
+            job.outputURL = url
+            records.append(HistoryRecord(job: job))
+        }
+        if includeMissing {
+            var job = DownloadJob(id: UUID(), sourceURL: RickURL, videoID: "missingfile", title: "Missing file",
+                channel: "Local examples", createdAt: created, updatedAt: created, configuration: .standard,
+                state: .completed, stage: .complete, progress: .zero, priority: 0, retryCount: 0,
+                maximumRetries: 0, selectedFormatIDs: [], fromFlow: true)
+            job.outputURL = folder.appending(path: "Missing.mp4")
+            records.append(HistoryRecord(job: job))
+        }
+        return records
+    }
+}
+#endif

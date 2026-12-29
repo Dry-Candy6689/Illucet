@@ -59,8 +59,17 @@ struct WatchHoldForSpeed: UIGestureRecognizerRepresentable {
     var midpoint: CGFloat?
     var describe: (() -> Void)?
 
+    final class Coordinator: NSObject, UIGestureRecognizerDelegate {
+        func gestureRecognizer(_ recognizer: UIGestureRecognizer, shouldReceive touch: UITouch) -> Bool {
+            !WatchPageBackSwipe.startsAtEdge(touch, in: recognizer.view)
+        }
+    }
+
+    func makeCoordinator(converter: CoordinateSpaceConverter) -> Coordinator { Coordinator() }
+
     func makeUIGestureRecognizer(context: Context) -> UILongPressGestureRecognizer {
         let press = UILongPressGestureRecognizer()
+        if midpoint != nil { press.delegate = context.coordinator }
         press.minimumPressDuration = 0.35
         press.allowableMovement = 18
         return press
@@ -121,15 +130,151 @@ struct WatchTwoFingerTap: UIGestureRecognizerRepresentable {
     }
 }
 
+struct WatchAutoplaySwitch: View {
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Binding var autoplay: Bool
+    let followsList: Bool
+    var changed: () -> Void = {}
+
+    var body: some View {
+        Button {
+            autoplay.toggle()
+            changed()
+        } label: {
+            Capsule().fill(.white.opacity(0.30)).frame(width: 42, height: 24)
+                .background(.black.opacity(0.22), in: Capsule())
+                .overlay {
+                    Image(systemName: autoplay ? "play.fill" : "pause.fill")
+                        .font(.system(size: 11, weight: .bold))
+                        .foregroundStyle(autoplay ? Color.black : .white)
+                        .frame(width: 21, height: 21)
+                        .background(autoplay ? Color.white : .white.opacity(0.13), in: Circle())
+                        .offset(x: autoplay ? 9 : -9)
+                        .animation(reduceMotion ? nil : .easeOut(duration: 0.1), value: autoplay)
+                }.frame(width: 50, height: 44).contentShape(Rectangle())
+        }
+        .accessibilityIdentifier("watch.autoplayQueue")
+        .accessibilityLabel(followsList ? "Autoplay queue and playlists" : "Autoplay suggested videos")
+        .accessibilityValue(autoplay ? "On" : "Off")
+    }
+}
+
+/// Scale only the picture. The focal point is in the unscaled player frame,
+/// so moving the pinch over a detail keeps that detail between the fingers.
+struct WatchMovieZoom: Equatable {
+    private(set) var scale: CGFloat = 1
+    private var center = CGPoint.zero
+
+    var label: String {
+        if scale == 1 { return "Original · 1×" }
+        return Double(scale).formatted(.number.precision(.fractionLength(1))) + "×"
+    }
+
+    private func limit(in frame: CGSize, picture: CGSize) -> CGPoint {
+        guard frame.width > 0, frame.height > 0 else { return .zero }
+        let size = picture.width > 0 && picture.height > 0 ? picture : CGSize(width: 16, height: 9)
+        let fit = min(frame.width / size.width, frame.height / size.height)
+        return CGPoint(x: max(0, (size.width * fit * scale - frame.width) / 2),
+                       y: max(0, (size.height * fit * scale - frame.height) / 2))
+    }
+
+    func offset(in frame: CGSize, picture: CGSize) -> CGSize {
+        let bounds = limit(in: frame, picture: picture)
+        return CGSize(width: bounds.x * center.x, height: bounds.y * center.y)
+    }
+
+    mutating func move(factor: CGFloat, from start: CGPoint, to point: CGPoint, frame: CGSize, picture: CGSize) {
+        guard factor.isFinite, factor > 0, frame.width > 0, frame.height > 0,
+              start.x.isFinite, start.y.isFinite, point.x.isFinite, point.y.isFinite else { return }
+        let old = offset(in: frame, picture: picture)
+        let next = min(8, max(1, scale * factor))
+        let ratio = next / scale
+        scale = next
+        guard scale > 1 else { center = .zero; return }
+        let bounds = limit(in: frame, picture: picture)
+        func normalized(_ value: CGFloat, bound: CGFloat) -> CGFloat {
+            bound > 0 ? min(1, max(-1, value / bound)) : 0
+        }
+        center.x = normalized(point.x - frame.width / 2 - ratio * (start.x - frame.width / 2 - old.width),
+                              bound: bounds.x)
+        center.y = normalized(point.y - frame.height / 2 - ratio * (start.y - frame.height / 2 - old.height),
+                              bound: bounds.y)
+    }
+
+    mutating func finish() {
+        if scale < 1.05 { self = .init() }
+    }
+}
+
+private struct WatchMoviePinch: UIGestureRecognizerRepresentable {
+    let enabled: Bool
+    let move: (CGFloat, CGPoint, CGPoint) -> Void
+    let finish: () -> Void
+
+    final class Coordinator: NSObject, UIGestureRecognizerDelegate {
+        var point: CGPoint?
+
+        // The bottom finger of a pinch can start on the seek bar. Let the
+        // pinch take over that touch and cancel the uncommitted seek.
+        func gestureRecognizer(_ gestureRecognizer: UIGestureRecognizer,
+                               shouldRecognizeSimultaneouslyWith otherGestureRecognizer: UIGestureRecognizer) -> Bool {
+            true
+        }
+    }
+
+    func makeCoordinator(converter: CoordinateSpaceConverter) -> Coordinator { Coordinator() }
+    func makeUIGestureRecognizer(context: Context) -> UIPinchGestureRecognizer {
+        let pinch = UIPinchGestureRecognizer()
+        pinch.delegate = context.coordinator
+        pinch.isEnabled = enabled
+        return pinch
+    }
+
+    func updateUIGestureRecognizer(_ pinch: UIPinchGestureRecognizer, context: Context) {
+        if pinch.isEnabled != enabled { pinch.isEnabled = enabled }
+    }
+
+    func handleUIGestureRecognizerAction(_ pinch: UIPinchGestureRecognizer, context: Context) {
+        switch pinch.state {
+        case .began, .changed:
+            guard pinch.numberOfTouches == 2 else { return }
+            let here = context.converter.localLocation
+            move(pinch.scale, context.coordinator.point ?? here, here)
+            context.coordinator.point = here
+            pinch.scale = 1
+        case .ended, .cancelled, .failed:
+            context.coordinator.point = nil
+            finish()
+        default: break
+        }
+    }
+}
+
+struct WatchMovieSpeedPicker: View {
+    @ObservedObject var playback: YouTubePlayback
+
+    var body: some View {
+        Picker(selection: Binding(get: { playback.rate }, set: playback.chooseSpeed)) {
+            ForEach(playback.rates, id: \.self) { rate in
+                Text(WatchTimeline.speedLabel(rate)).tag(rate)
+            }
+        } label: { Label("Playback speed", systemImage: "speedometer") }
+            .accessibilityIdentifier("watch.rate")
+    }
+}
+
 struct WatchVideoSurface<Prompt: View>: View {
     @EnvironmentObject private var library: WatchLibrary
     @EnvironmentObject private var actions: WatchActions
     @EnvironmentObject private var movie: WatchMovieSession
+    @Environment(\.movieObscured) private var obscured
     @Environment(\.accessibilityVoiceOverEnabled) private var voiceOver
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @ObservedObject var playback: YouTubePlayback
     var video: WatchVideo
     let fixture: Bool
+    var offline = false
+    var unavailable = false
     let chapters: [ExtractedChapter]
     let markers: [WatchSegment]
     @Binding var fullScreen: Bool
@@ -140,7 +285,6 @@ struct WatchVideoSurface<Prompt: View>: View {
     let previous: (() -> Void)?
     let advance: (() -> Void)?
     let close: () -> Void
-    let queue: () -> Void
     let options: () -> Void
     let next: WatchVideo?
     let moreVideos: () -> Void
@@ -154,92 +298,91 @@ struct WatchVideoSurface<Prompt: View>: View {
     @AppStorage("watch.twoFingerPause") private var twoFinger = false
     @State private var autoplayNotice: Bool?
     @State private var visible = true
+    @State private var showsRemaining = false
     @State private var timer = 0
-    @State private var pressStarted = false
+    @State private var dragClaimed = false
+    @State private var zoom = WatchMovieZoom()
+    @State private var panStart: WatchMovieZoom?
+    @State private var pinching = false
+    @State private var zoomNotice = false
+    @State private var sustainedWait = false
+    @State private var zoomEnd = 0
+    @GestureState(resetTransaction: Transaction(animation: .easeOut(duration: 0.16))) private var slide: CGFloat = 0
     @State private var lastTap: (time: ContinuousClock.Instant, point: CGPoint)?
 
     private var style: WatchSeekStyle { library.playback.seek }
     private var elapsed: Double { scrubbing ?? playback.position }
     private var duration: Double { playback.duration }
+    private var resuming: Bool { playback.ready && playback.hasPlayed && playback.buffering }
     private var jump: Int { library.playback.jump }
-    private var showsControls: Bool { !minimized && (visible || voiceOver) && !playback.held && scrubbing == nil }
+    private var showsControls: Bool { !minimized && !pinching && (visible || voiceOver) && !playback.held && scrubbing == nil }
     private var canFade: Bool { showsControls && playback.playing && !playback.buffering && !voiceOver }
     private var chapter: ExtractedChapter? { chapters.last { $0.startTimeSeconds <= elapsed } }
     private var animation: Animation? { reduceMotion ? nil : .easeOut(duration: 0.10) }
+    @Environment(\.movieControlInsets) private var controlInsets
     private var simple: Bool { fullScreen && minimal && playback.ready }
-    private var bottomInset: CGFloat { fullScreen && !simple ? 64 : 0 }
+    private var bottomInset: CGFloat { fullScreen && !simple && !offline ? 64 : 0 }
 
     var body: some View {
         GeometryReader { bounds in
-            let width = fullScreen ? min(bounds.size.width, bounds.size.height * 16 / 9) : bounds.size.width
+            let insets = fullScreen ? controlInsets : EdgeInsets()
+            let available = max(0, bounds.size.width - insets.leading - insets.trailing)
+            let height = max(0, bounds.size.height - insets.top - insets.bottom)
+            let width = fullScreen ? min(available, height * 16 / 9) : available
             ZStack {
                 Color.black
-                if let player = playback.native {
-                    MovieLayer(player: player, session: movie)
-                        .accessibilityHidden(true)
-                }
-                if !playback.ready || fixture {
-                    WatchArtwork(video: video, fixture: fixture)
-                    if !playback.ready { Color.black.opacity(0.28) }
-                }
+                picture(in: bounds.size)
                 if minimized {
-                    compactControls
+                    if !obscured { compactControls }
                 } else {
-                    gestures(width: bounds.size.width)
+                    gestures(frame: bounds.size)
                 }
-                if showsControls {
-                    shade.allowsHitTesting(false)
-                    chrome.frame(width: width)
-                    if let enabled = autoplayNotice, fullScreen, !simple {
-                        Text(enabled ? "Autoplay is on" : "Autoplay is off")
-                            .font(.subheadline.weight(.medium)).shadow(color: .black, radius: 3)
-                            .padding(.top, bounds.size.height * 0.25)
-                            .frame(maxHeight: .infinity, alignment: .top)
-                            .accessibilityIdentifier("watch.autoplayNotice")
-                            .allowsHitTesting(false)
-                    }
-                }
-                if !minimized && !playback.held && scrubbing == nil {
-                    WatchCaptionLine(playback: playback, large: fullScreen)
-                        .frame(width: width)
-                        .frame(maxHeight: .infinity, alignment: .bottom)
-                        .padding(.bottom, showsControls && !simple ? 54 + bottomInset : 16)
-                }
-                if !playback.ready || playback.buffering {
-                    ProgressView().controlSize(.large).tint(.white).allowsHitTesting(false)
-                }
-                if !minimized && (playback.held || playback.speedNotice != nil) {
-                    WatchSpeedFeedback(playback: playback)
-                        .frame(maxHeight: .infinity, alignment: .top)
-                        .padding(.top, playback.held || !showsControls ? 14 : 44)
-                } else if scrubbing != nil {
-                    Text(WatchTimeline.timeLabel(elapsed))
-                        .font(.subheadline.monospacedDigit().bold())
-                        .padding(.horizontal, 13).padding(.vertical, 6)
-                        .background(.black.opacity(0.68), in: Capsule())
-                        .frame(maxHeight: .infinity, alignment: .top).padding(.top, 14)
-                        .allowsHitTesting(false)
-                } else if !minimized && !simple {
-                    prompt().frame(maxWidth: .infinity, alignment: .trailing)
-                        .padding(.trailing, 12)
-                        .frame(width: width).frame(maxHeight: .infinity, alignment: .bottom)
-                        .padding(.bottom, showsControls ? 57 + bottomInset : 15)
-                }
-                if duration > 0, playback.ready, !minimized, !simple, !fullScreen || showsControls || scrubbing != nil {
-                    timeline(width: width)
-                        .frame(width: width).padding(.bottom, bottomInset).frame(maxHeight: .infinity, alignment: .bottom)
-                }
+                if showsControls { shade.allowsHitTesting(false) }
+                overlays(width: width, height: height)
+                    .frame(width: available, height: height)
+                    .padding(insets)
             }
             .frame(width: bounds.size.width, height: bounds.size.height)
+            .gesture(pinch(in: bounds.size))
+            .overlay(alignment: .top) {
+                if zoomNotice && !minimized {
+                    Text(zoom.label)
+                        .font(.system(.subheadline, design: .rounded, weight: .semibold).monospacedDigit())
+                        .contentTransition(.identity)
+                        .fixedSize()
+                        .padding(.horizontal, 13).padding(.vertical, 8)
+                        .background(.black.opacity(0.68), in: Capsule())
+                        .padding(.top, 12 + insets.top)
+                        .allowsHitTesting(false)
+                        .accessibilityIdentifier("watch.zoom")
+                        .transition(.opacity)
+                }
+            }
+            .animation(animation, value: zoomNotice)
             .foregroundStyle(.white).tint(.white).buttonStyle(.plain)
             .environment(\.colorScheme, .dark)
             .animation(animation, value: showsControls)
+            .scaleEffect(1 - (fullScreen ? max(0, slide) : 0) * 0.00145, anchor: .center)
+            .offset(y: fullScreen ? slide : min(0, slide))
+            .preference(key: WatchMoviePull.self, value: fullScreen || minimized ? 0 : max(0, slide))
             .accessibilityElement(children: .contain)
             .accessibilityIdentifier("watch.surface")
         }
         // A downward swipe over the landscape title belongs to the movie.
         // Give the system its usual priority again as soon as we leave it.
         .preference(key: WatchMovieExpanded.self, value: fullScreen && !minimized)
+        .task(id: resuming) {
+            sustainedWait = false
+            guard resuming else { return }
+            do { try await Task.sleep(for: .milliseconds(225)) } catch { return }
+            if !Task.isCancelled, resuming { sustainedWait = true }
+        }
+        .task(id: zoomEnd) {
+            guard zoomNotice, !pinching else { return }
+            do { try await Task.sleep(for: .seconds(1)) } catch { return }
+            if !pinching { zoomNotice = false }
+        }
+        .onChange(of: video.id) { _, _ in resetZoom() }
         .onChange(of: playback.playing) { _, playing in if !playing { reveal() } }
         .onChange(of: fullScreen) { _, _ in autoplayNotice = nil; reveal() }
         .task(id: autoplayNotice) {
@@ -248,7 +391,7 @@ struct WatchVideoSurface<Prompt: View>: View {
             withAnimation(animation) { autoplayNotice = nil }
         }
         .onChange(of: minimized) { _, compact in
-            if compact { playback.hold(false); pressStarted = false }
+            if compact { playback.hold(false); dragClaimed = false; resetZoom() }
             else { reveal() }
         }
         .onChange(of: playback.held) { _, held in if !held { restartTimer() } }
@@ -301,8 +444,106 @@ struct WatchVideoSurface<Prompt: View>: View {
         }.accessibilityLabel(title).accessibilityIdentifier(id)
     }
 
-    private func gestures(width: CGFloat) -> some View {
-        let state = !playback.ready ? "Loading video" : playback.playing ? "Video playing" : "Video paused"
+    private func overlays(width: CGFloat, height: CGFloat) -> some View {
+        ZStack {
+            if showsControls {
+                chrome.frame(width: width)
+                if let enabled = autoplayNotice, fullScreen, !simple {
+                    Text(enabled ? "Autoplay is on" : "Autoplay is off")
+                        .font(.subheadline.weight(.medium)).shadow(color: .black, radius: 3)
+                        .padding(.top, height * 0.25)
+                        .frame(maxHeight: .infinity, alignment: .top)
+                        .accessibilityIdentifier("watch.autoplayNotice")
+                        .allowsHitTesting(false)
+                }
+            }
+            if !minimized && !playback.held && scrubbing == nil {
+                WatchCaptionLine(playback: playback, large: fullScreen)
+                    .frame(width: width)
+                    .frame(maxHeight: .infinity, alignment: .bottom)
+                    .padding(.bottom, showsControls && !simple ? 54 + bottomInset : 16)
+            }
+            if !unavailable && (!playback.ready || playback.buffering && (!playback.hasPlayed || sustainedWait)) {
+                ProgressView().controlSize(.large).tint(.white).allowsHitTesting(false)
+                    .accessibilityIdentifier("watch.movieWaiting")
+            }
+            if !minimized && (playback.held || playback.speedNotice != nil) {
+                WatchSpeedFeedback(playback: playback)
+                    .frame(maxHeight: .infinity, alignment: .top)
+                    .padding(.top, playback.held || !showsControls ? 14 : 44)
+            } else if scrubbing != nil {
+                Text(WatchTimeline.timeLabel(elapsed))
+                    .font(.subheadline.monospacedDigit().bold())
+                    .padding(.horizontal, 13).padding(.vertical, 6)
+                    .background(.black.opacity(0.68), in: Capsule())
+                    .frame(maxHeight: .infinity, alignment: .top).padding(.top, 14)
+                    .allowsHitTesting(false)
+            } else if !minimized && !simple {
+                prompt().frame(maxWidth: .infinity, alignment: .trailing)
+                    .padding(.trailing, 12)
+                    .frame(width: width).frame(maxHeight: .infinity, alignment: .bottom)
+                    .padding(.bottom, showsControls ? 57 + bottomInset : 15)
+            }
+            if duration > 0, playback.ready, !minimized, !simple, !fullScreen || showsControls || scrubbing != nil {
+                timeline(width: width)
+                    .frame(width: width).padding(.bottom, bottomInset).frame(maxHeight: .infinity, alignment: .bottom)
+            }
+        }
+    }
+
+    private var pictureSize: CGSize { playback.native?.currentItem?.presentationSize ?? .zero }
+
+    private func picture(in frame: CGSize) -> some View {
+        let transform = minimized ? WatchMovieZoom() : zoom
+        return ZStack {
+            if let player = playback.native {
+                MovieLayer(player: player, session: movie).accessibilityHidden(true)
+            }
+            if !offline && (!playback.ready || fixture) {
+                WatchArtwork(video: video, fixture: fixture)
+                if !playback.ready { Color.black.opacity(0.28) }
+            }
+        }
+        .frame(width: frame.width, height: frame.height)
+        .scaleEffect(transform.scale)
+        .offset(transform.offset(in: frame, picture: pictureSize))
+        .transaction { $0.animation = nil }
+        .frame(width: frame.width, height: frame.height).clipped()
+        .allowsHitTesting(false)
+    }
+
+    private func resetZoom() {
+        zoom = .init()
+        pinching = false
+        panStart = nil
+        zoomNotice = false
+    }
+
+    private func pinch(in frame: CGSize) -> WatchMoviePinch {
+        WatchMoviePinch(enabled: !minimized && playback.ready) { factor, start, point in
+            if !pinching {
+                pinching = true
+                scrubbing = nil
+                panStart = nil
+                lastTap = nil
+                autoplayNotice = nil
+                playback.hold(false)
+                zoomNotice = true
+            }
+            zoom.move(factor: factor, from: start, to: point, frame: frame, picture: pictureSize)
+        } finish: {
+            guard pinching else { return }
+            pinching = false
+            zoom.finish()
+            zoomEnd &+= 1
+            restartTimer()
+        }
+    }
+
+    private func gestures(frame: CGSize) -> some View {
+        let width = frame.width
+        let state = unavailable ? "Video unavailable" :
+            !playback.ready ? "Loading video" : playback.playing ? "Video playing" : "Video paused"
         let step = fullScreen ? "Leave full screen" : pictureInPicture ? "Minimize video" : "Close video"
         return Color.clear.contentShape(Rectangle())
             .onTapGesture { point in
@@ -327,24 +568,46 @@ struct WatchVideoSurface<Prompt: View>: View {
                 reveal()
             })
             .gesture(WatchHoldForSpeed(playback: playback))
-            .simultaneousGesture(DragGesture(minimumDistance: 16, coordinateSpace: .global)
-                .onChanged { _ in if playback.held { pressStarted = true } }
-                .onEnded { value in
-                    defer { pressStarted = false }
-                    let movement = value.translation
-                    guard !pressStarted, !playback.held, scrubbing == nil,
-                          abs(movement.height) > 54, abs(movement.height) > abs(movement.width) * 1.3 else { return }
-                    if movement.height < 0 {
-                        if !fullScreen { fullScreen = true }
-                    } else { stepDown() }
-                })
+            .simultaneousGesture(movieDrag(frame: frame))
             .accessibilityElement(children: .ignore)
             .accessibilityLabel(state)
-            .accessibilityValue(WatchTimeline.speedLabel(playback.rate))
+            .accessibilityValue(WatchTimeline.speedLabel(playback.rate) + (zoom.scale > 1 ? ", zoom " + zoom.label : ""))
             .accessibilityIdentifier("watch.videoSurface")
             .accessibilityAction { playback.playPause(); reveal() }
             .accessibilityAction(named: step) { stepDown() }
             .accessibilityAction(.escape) { stepDown() }
+    }
+
+    private func movieDrag(frame: CGSize? = nil) -> some Gesture {
+        DragGesture(minimumDistance: 12, coordinateSpace: .global)
+            .updating($slide) { value, offset, _ in
+                let delta = value.translation
+                guard !reduceMotion, !pinching, zoom.scale == 1, !dragClaimed, !playback.held, scrubbing == nil,
+                      abs(delta.height) > abs(delta.width) * 1.3,
+                      !fullScreen || delta.height > 0 else { offset = 0; return }
+                // Only the full-screen transition moves the picture independently.
+                offset = !fullScreen && delta.height > 0 ? delta.height :
+                    26 * delta.height / (abs(delta.height) + 56)
+            }
+            .onChanged { value in
+                // A pinch can finish before the drag recognizer sees the last
+                // finger lift. Keep that drag claimed even when back at 1×.
+                if playback.held || pinching || zoom.scale > 1 { dragClaimed = true }
+                guard let frame, !pinching, zoom.scale > 1, !playback.held, scrubbing == nil else { return }
+                if panStart == nil { panStart = zoom }
+                var moved = panStart ?? zoom
+                moved.move(factor: 1, from: value.startLocation, to: value.location, frame: frame, picture: pictureSize)
+                zoom = moved
+            }
+            .onEnded { value in
+                defer { dragClaimed = false; panStart = nil }
+                let movement = value.translation
+                guard !pinching, zoom.scale == 1, !dragClaimed, !playback.held, scrubbing == nil,
+                      abs(movement.height) > 54, abs(movement.height) > abs(movement.width) * 1.3 else { return }
+                if movement.height < 0 {
+                    if !fullScreen { fullScreen = true }
+                } else { stepDown() }
+            }
     }
 
     private func stepDown() {
@@ -363,11 +626,11 @@ struct WatchVideoSurface<Prompt: View>: View {
         ZStack {
             if !simple {
                 VStack(spacing: 0) {
-                    topBar
+                    if !zoomNotice { topBar.transition(.opacity) }
                     Spacer(minLength: 0)
                     if playback.ready {
                         timeBar
-                        if fullScreen { fullScreenActions }
+                        if fullScreen && !offline { fullScreenActions }
                     }
                 }
             }
@@ -380,10 +643,17 @@ struct WatchVideoSurface<Prompt: View>: View {
                             id: "watch.playPause", circle: 58) {
                         playback.playPause()
                     }
+                    #if DEBUG && targetEnvironment(simulator)
+                    .accessibilityValue(WatchBrowser.liveShelf ? playback.resumeSample : "")
+                    #endif
                     control("Next video", "forward.end.fill", id: "watch.forward", circle: 40) {
                         advance?()
                     }.disabled(advance == nil).opacity(advance == nil ? 0.43 : 1)
                 }
+                // Only the edge controls need to avoid the system status
+                // column. Keep play/pause centered over the picture.
+                .offset(x: fullScreen ? (controlInsets.trailing - controlInsets.leading) / 2 : 0,
+                        y: fullScreen ? (controlInsets.bottom - controlInsets.top) / 2 : 0)
             }
         }
         .shadow(color: .black.opacity(0.25), radius: 2, y: 1)
@@ -401,33 +671,14 @@ struct WatchVideoSurface<Prompt: View>: View {
                         .allowsHitTesting(false)
                 }
                 Spacer(minLength: 8)
-                Button {
-                    autoplay.toggle()
-                    autoplayNotice = autoplay
-                    restartTimer()
-                } label: {
-                    Capsule().fill(.white.opacity(0.30)).frame(width: 42, height: 24)
-                        .background(.black.opacity(0.22), in: Capsule())
-                        .overlay {
-                            Image(systemName: autoplay ? "play.fill" : "pause.fill")
-                                .font(.system(size: 11, weight: .bold))
-                                .foregroundStyle(autoplay ? Color.black : .white)
-                                .frame(width: 21, height: 21)
-                                .background(autoplay ? Color.white : .white.opacity(0.13), in: Circle())
-                                .offset(x: autoplay ? 9 : -9)
-                                .animation(animation, value: autoplay)
-                        }.frame(width: 50, height: 44).contentShape(Rectangle())
-                }
-                .accessibilityIdentifier("watch.autoplayQueue")
-                .accessibilityLabel(followsList ? "Autoplay queue and playlists" : "Autoplay suggested videos")
-                .accessibilityValue(autoplay ? "On" : "Off")
             } else {
                 control(fullScreen ? "Leave full screen" : pictureInPicture ? "Minimize video" : "Close video",
                         "chevron.down", id: "watch.close", stepDown)
                 Spacer(minLength: 0)
-                Button(action: queue) { WatchGlyph.queue.sized(22).frame(width: 44, height: 44) }
-                    .accessibilityIdentifier("watch.playerQueue").accessibilityLabel("Play queue")
-                    .accessibilityValue("\(library.queue.count)")
+            }
+            WatchAutoplaySwitch(autoplay: $autoplay, followsList: followsList) {
+                autoplayNotice = autoplay
+                restartTimer()
             }
             if playback.native != nil { WatchRoutePicker().frame(width: 44, height: 44) }
             Button {
@@ -442,19 +693,35 @@ struct WatchVideoSurface<Prompt: View>: View {
             .accessibilityLabel("Captions").accessibilityIdentifier("watch.captions")
             .accessibilityValue(playback.captions.map { $0 ? "On" : "Off" } ?? "Unavailable")
             control("Player settings", "gearshape", id: "watch.options", options)
+                #if DEBUG
+                .accessibilityValue(WatchBrowser.liveSample ? String(movie.pictureStarts) : WatchTimeline.speedLabel(playback.rate))
+                #else
                 .accessibilityValue(WatchTimeline.speedLabel(playback.rate))
+                #endif
         }
-        .padding(.top, 5).padding(.horizontal, fullScreen ? 0 : 7)
+        .padding(.top, fullScreen ? 10 : 5).padding(.horizontal, fullScreen ? 22 : 7)
     }
 
     private var timeBar: some View {
-        HStack(spacing: 6) {
-            HStack(spacing: 4) {
-                Text(WatchTimeline.timeLabel(elapsed)).accessibilityIdentifier("watch.elapsed")
-                Text("/ \(WatchTimeline.timeLabel(duration))")
-            }.font(.footnote.monospacedDigit().weight(.medium))
-                .padding(.horizontal, 8).padding(.vertical, 4)
-                .background(.black.opacity(0.3), in: Capsule()).fixedSize()
+        let reading = WatchTimeline.timerLabel(elapsed: elapsed, duration: duration, remaining: showsRemaining)
+        let total = WatchTimeline.timeLabel(duration)
+        return HStack(spacing: 6) {
+            Button {
+                showsRemaining.toggle()
+                restartTimer()
+            } label: {
+                Text("\(reading) / \(total)")
+                    .font(.footnote.monospacedDigit().weight(.medium)).lineLimit(1)
+                    .padding(.horizontal, 8).padding(.vertical, 4)
+                    .background(.black.opacity(0.3), in: Capsule()).fixedSize()
+                    .frame(minHeight: 44).contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .simultaneousGesture(movieDrag())
+            .accessibilityIdentifier("watch.elapsed")
+            .accessibilityLabel(reading)
+            .accessibilityValue("of \(total)")
+            .accessibilityHint(showsRemaining ? "Show elapsed time" : "Show remaining time")
             if !chapters.isEmpty || !markers.isEmpty {
                 Button(action: contents) {
                     HStack(spacing: 4) {
@@ -474,19 +741,19 @@ struct WatchVideoSurface<Prompt: View>: View {
     }
 
     private var fullScreenActions: some View {
-        HStack(spacing: 8) {
-            HStack(spacing: 2) {
+        HStack(spacing: 3) {
+            HStack(spacing: 0) {
                 WatchRatingButton(video: video, iconSize: 22)
                 WatchRatingButton(video: video, rating: .dislike, iconSize: 22)
                 Button { actions.sheet = .discussion(video) } label: {
                     WatchGlyph.comment.sized(21).frame(width: 44, height: 44).contentShape(Rectangle())
                 }.accessibilityLabel("Comments").accessibilityIdentifier("watch.fullScreenComments")
                 WatchSaveButton(video: video, iconSize: 22)
-                if let url = video.url {
-                    ShareLink(item: url) { WatchGlyph.share.sized(23).frame(width: 44, height: 44).contentShape(Rectangle()) }
-                        .accessibilityLabel("Share video").accessibilityIdentifier("watch.share")
+                WatchPlayerShare(video: video, position: elapsed) {
+                    WatchGlyph.share.sized(23).frame(width: 44, height: 44).contentShape(Rectangle())
                 }
-                WatchMoreButton(video: video, iconSize: 21)
+                WatchDownloadButton(video: video).font(.system(size: 21, weight: .medium))
+                WatchMoreButton(video: video, playerActions: true, iconSize: 21)
             }
             .padding(.horizontal, 4).background(.black.opacity(0.38), in: Capsule())
             Spacer(minLength: 0)
@@ -522,15 +789,16 @@ struct WatchVideoSurface<Prompt: View>: View {
     }
 
     private func timeline(width: CGFloat) -> some View {
-        WatchSeekTrack(style: style, position: elapsed, duration: duration, dragging: scrubbing != nil,
+        WatchSeekTrack(style: style, position: elapsed, duration: duration, bufferedUntil: playback.bufferedUntil, dragging: scrubbing != nil,
                        chapterStarts: chapters.map(\.startTimeSeconds), marks: markers, bottomAligned: true)
             .frame(height: 20).contentShape(Rectangle())
             .gesture(DragGesture(minimumDistance: 0)
                 .onChanged { value in
+                    guard !pinching else { return }
                     scrubbing = min(1, max(0, value.location.x / max(1, width))) * duration
                 }
                 .onEnded { _ in
-                    if let target = scrubbing { seek(target) }
+                    if !pinching, let target = scrubbing { seek(target) }
                     scrubbing = nil
                     reveal()
                 })

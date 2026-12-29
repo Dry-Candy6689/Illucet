@@ -77,7 +77,7 @@ struct DownloadPublicationWorkflow: Sendable {
                             items: plan.items.map { ExportFileTransactionItem(sourceURL: $0.sourceURL, filename: $0.filename) },
                             destination: plan.destination == .filesAndPhotos ? .filesFolder : plan.destination,
                             folderBookmark: plan.folderBookmark, duplicateHandling: handling,
-                            videoID: job.videoID, relativeDirectory: job.batchMembership?.relativeOutputDirectory)
+                            videoID: job.videoID, relativeDirectory: job.relativeOutputDirectory)
                         switch outcome {
                         case let .committed(urls): receipt.fileURLs = urls
                         case .duplicateSkipped: skipped = true

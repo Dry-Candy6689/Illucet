@@ -3,6 +3,7 @@ import SwiftUI
 struct QuickStartConfirmationView: View {
     @Environment(\.illucetPalette) private var theme
     @EnvironmentObject private var model: IllucetAppModel
+    @Environment(\.dynamicTypeSize) private var typeSize
     let metadata: MediaMetadata
 
     var body: some View {
@@ -13,42 +14,15 @@ struct QuickStartConfirmationView: View {
                     VStack(spacing: 16) {
                         mediaHeader
                         summaryCard
-                        Button {
-                            model.confirmQuickStartDownload()
-                        } label: {
-                            if model.isStartingQuickStart {
-                                HStack {
-                                    ProgressView()
-                                    Text("Starting")
-                                }
-                            } else {
-                                Label(
-                                    "Download",
-                                    systemImage: "arrow.down.circle.fill"
-                                )
-                            }
-                        }
-                        .buttonStyle(PrimaryActionButtonStyle())
-                        .disabled(
-                            model.isStartingQuickStart
-                                || !currentModeAvailability.permitsSelection
-                        )
-                        .accessibilityIdentifier("quick.confirm.download")
-
-                        Button {
-                            model.editQuickStartDownload()
-                        } label: {
-                            Label(
-                                "Edit details",
-                                systemImage: "slider.horizontal.3"
-                            )
-                        }
-                        .buttonStyle(.bordered)
-                        .controlSize(.large)
-                        .accessibilityIdentifier("quick.confirm.edit")
                     }
-                    .padding(18)
-                    .padding(.bottom, 24)
+                    .padding(.horizontal, 18)
+                    .padding(.vertical, 12)
+                }
+                .safeAreaInset(edge: .bottom, spacing: 0) {
+                    confirmationActions
+                        .padding(.horizontal, 18)
+                        .padding(.vertical, 12)
+                        .background(theme.background)
                 }
             }
             .navigationTitle("Quick confirmation")
@@ -61,11 +35,38 @@ struct QuickStartConfirmationView: View {
                 }
             }
         }
-        .presentationDetents([.medium, .large])
+        .presentationDetents(typeSize.isAccessibilitySize ? [.large] : [.height(540), .large])
         .interactiveDismissDisabled()
         .filesFolderImporter(model: model, source: .quickStart)
         .appAlertPresenter(model: model)
         .accessibilityIdentifier("quick.confirmation.sheet")
+    }
+
+    private var confirmationActions: some View {
+        let layout = typeSize > .xLarge
+            ? AnyLayout(VStackLayout(spacing: 10))
+            : AnyLayout(HStackLayout(spacing: 12))
+        return layout {
+            Button("Edit details") { model.editQuickStartDownload() }
+                .buttonStyle(.bordered)
+                .controlSize(.large)
+                .accessibilityIdentifier("quick.confirm.edit")
+            Button {
+                model.confirmQuickStartDownload()
+            } label: {
+                if model.isStartingQuickStart {
+                    HStack {
+                        ProgressView()
+                        Text("Starting")
+                    }
+                } else {
+                    Label("Download", systemImage: "arrow.down.circle.fill")
+                }
+            }
+            .buttonStyle(PrimaryActionButtonStyle())
+            .disabled(model.isStartingQuickStart || !currentModeAvailability.permitsSelection)
+            .accessibilityIdentifier("quick.confirm.download")
+        }
     }
 
     private var mediaHeader: some View {
@@ -98,7 +99,6 @@ struct QuickStartConfirmationView: View {
         VStack(alignment: .leading, spacing: 12) {
             IllucetSectionHeader(
                 title: model.activeQuickStartPreset?.name ?? "Quick Start",
-                subtitle: "Ready with your saved choices",
                 systemImage:
                     model.activeQuickStartPreset?.systemImage ?? "bolt.fill"
             )
@@ -118,6 +118,9 @@ struct QuickStartConfirmationView: View {
             }
             summaryRow("Quality", resolvedQuality)
             summaryRow("Expected output", expectedOutput)
+            if model.configuration.mode == .audioOnly {
+                summaryRow("Cover art", model.configuration.thumbnailBehavior.displayName)
+            }
             summaryRow("Approximate size", estimatedSize)
             summaryRow(
                 "Destination",
@@ -154,11 +157,14 @@ struct QuickStartConfirmationView: View {
                 }
                 return "\(model.configuration.audioBitrateKbps ?? 192) kbps"
             }
-            return selectedAudio?.formatNote
-                ?? selectedAudio?.audioBitrateKbps.map {
-                    "\(Int($0)) kbps source"
-                }
-                ?? "Original"
+            // Provider labels like "medium" describe a format tier, not
+            // whether Best audio selected the best available source.
+            if let audio = selectedAudio,
+               let rate = audio.audioBitrateKbps ?? (audio.hasVideo ? nil : audio.totalBitrateKbps),
+               rate.isFinite, rate > 0 {
+                return "Original · \(rate.formatted(.number.precision(.fractionLength(0)))) kbps"
+            }
+            return "Original"
         case .videoAndAudio, .videoOnly:
             guard let video = selectedVideo else {
                 return model.activeQuickStartPreset?.qualityLabel
@@ -223,7 +229,6 @@ struct QuickStartPresetSections: View {
                     Label("New preset", systemImage: "plus.circle.fill")
                 }
                 .accessibilityIdentifier("quick.settings.add")
-                .pipAnchor(.customPresets)
                 ForEach(model.quickStartPresets) { preset in
                     NavigationLink {
                         QuickStartPresetEditorView(preset: preset)
@@ -547,7 +552,7 @@ struct QuickStartPresetEditorView: View {
     private var extrasSection: some View {
         Section("Extras") {
             Picker(
-                "Thumbnail",
+                draft.configuration.mode == .audioOnly ? "Cover art" : "Thumbnail",
                 selection: thumbnailBehavior
             ) {
                 ForEach(
@@ -557,6 +562,12 @@ struct QuickStartPresetEditorView: View {
                 ) { behavior in
                     Text(behavior.displayName).tag(behavior)
                 }
+            }
+            if OutputCapabilityMatrix.hasIncompatibleAudioCover(draft.configuration) {
+                Text(OutputConversionPlanner.unsupportedAudioCover)
+                    .font(.caption).foregroundStyle(IllucetTheme.warning)
+            } else if draft.configuration.mode == .audioOnly, draft.configuration.thumbnailBehavior.embeds {
+                Toggle("Crop cover art to square", isOn: $draft.configuration.cropArtworkSquare)
             }
             Label(
                 "Subtitle, chapter, and package choices remain available in the analyzed download options.",
@@ -632,6 +643,7 @@ struct QuickStartPresetEditorView: View {
                 Label("Save Preset", systemImage: "checkmark.circle.fill")
                     .frame(maxWidth: .infinity)
             }
+            .disabled(OutputCapabilityMatrix.hasIncompatibleAudioCover(draft.configuration))
             .accessibilityIdentifier("quick.editor.save")
         }
     }

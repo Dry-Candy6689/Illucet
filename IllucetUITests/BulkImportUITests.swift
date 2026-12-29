@@ -39,9 +39,7 @@ final class BulkImportUITests: XCTestCase {
         }
         let priorAriaTransfers = ariaTransfers()
         let app = XCUIApplication()
-        app.launchArguments = ["--pip-fast-text"]
         app.launch()
-        if app.buttons["pip.skip"].waitForExistence(timeout: 2) { app.buttons["pip.skip"].tap() }
         selectWorkspaceTab("Download", in: app)
         XCTAssertTrue(app.buttons["download.bulkImport"].waitForExistence(timeout: 15))
         app.buttons["download.bulkImport"].tap()

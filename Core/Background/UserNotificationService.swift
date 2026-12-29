@@ -2,6 +2,9 @@ import Foundation
 import UserNotifications
 
 struct JobNotificationMessage: Sendable {
+    // Keep this prefix stable so taps on previously delivered alerts still work.
+    static let extractorUpdatePrefix = "extractor-update-"
+
     let id: String
     let title: String
     let body: String
@@ -25,6 +28,7 @@ actor UserNotificationService {
     private var knownBatches = Set<UUID>()
 
     func observe(job: DownloadJob, settings: AppSettings) async {
+        guard !job.isFlowDownload else { return }
         if let previous = previousJobs[job.id], previous.updatedAt > job.updatedAt { return }
         let events = JobNotificationPolicy.events(previous: previousJobs[job.id], job: job, settings: settings)
         previousJobs[job.id] = job
@@ -50,8 +54,9 @@ actor UserNotificationService {
     }
 
     func notifyUpdate(version: String) async {
-        await send(id: "extractor-update-\(version)", title: "Extractor update available",
-                   body: "Open Illucet Settings to review the available update.")
+        await send(id: JobNotificationMessage.extractorUpdatePrefix + version,
+                   title: "yt-dlp update available",
+                   body: "Tap to review yt-dlp \(version) in Settings.")
     }
 
     func notifyUpload(_ job: YouTubeUpload) async {

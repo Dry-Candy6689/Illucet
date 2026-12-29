@@ -330,6 +330,7 @@ enum FormatSelection {
             )
         else { return nil }
         let coverCopies = configuration.thumbnailBehavior == .includeVideoThumbnail
+            || configuration.thumbnailBehavior.embeds
             ? StorageByteArithmetic.adding(output, configuration.splitChapters ? output : 0)
             : 0
         return StorageByteArithmetic.adding(

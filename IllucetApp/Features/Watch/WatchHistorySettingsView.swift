@@ -3,19 +3,16 @@ import UniformTypeIdentifiers
 
 struct WatchHistorySettingsView: View {
     @EnvironmentObject private var library: WatchLibrary
-    @ObservedObject var account: YouTubeAuthorization
+    let name: String
     @AppStorage("watch.remember") private var remember = true
     @State private var exporting = false
     @State private var importing = false
     @State private var document: JSONBackupDocument?
-    @State private var pending: WatchHistoryArchive?
     @State private var target = ""
-    @State private var confirmImport = false
     @State private var confirmClear = false
     @State private var busy = false
     @State private var message: String?
 
-    private var name: String { account.channel?.title ?? "Guest" }
     private var empty: Bool { library.watchedIDs.isEmpty }
 
     var body: some View {
@@ -37,14 +34,22 @@ struct WatchHistorySettingsView: View {
                 Button("Export history", systemImage: "square.and.arrow.up") { export() }
                     .disabled(empty).accessibilityIdentifier("watch.historyExport")
                 Button("Import history", systemImage: "square.and.arrow.down") {
-                    target = library.profile
                     message = nil
                     importing = true
                 }.accessibilityIdentifier("watch.historyImport")
             } header: { Text("History file") } footer: {
                 Text("Save a separate JSON file in Files. Anyone with it can see your viewing history. It contains no videos, sign-ins or app settings.")
-            }
+            }.id("History file")
 
+            Section {
+                NavigationLink {
+                    WatchPreferencesView(name: name)
+                } label: {
+                    Label("Save preferences", systemImage: "square.and.arrow.up")
+                }.accessibilityIdentifier("watch.preferences")
+            } footer: {
+                Text("Save Flow settings and optional recommendation memory without your full history.")
+            }
             if busy { ProgressView("Preparing history…") }
             if let message {
                 Text(message).font(.callout).foregroundStyle(.secondary)
@@ -55,7 +60,7 @@ struct WatchHistorySettingsView: View {
                     Button("Clear watch history", role: .destructive) {
                         target = library.profile
                         confirmClear = true
-                    }.accessibilityIdentifier("watch.historyClear")
+                    }.accessibilityIdentifier("watch.historyClear").id("Clear watch history")
                 }
             }
         }
@@ -69,27 +74,7 @@ struct WatchHistorySettingsView: View {
             case .failure(let error): report(error)
             }
         }
-        .fileImporter(isPresented: $importing, allowedContentTypes: [.json]) { result in
-            switch result {
-            case .success(let url): prepareImport(url)
-            case .failure(let error): report(error)
-            }
-        }
-        .alert("Import into \(name)?", isPresented: $confirmImport, presenting: pending) { archive in
-            Button("Import") {
-                defer { pending = nil }
-                do {
-                    let count = try library.importHistory(archive, into: target)
-                    message = count == 0 ? "History is already up to date." :
-                        count == 1 ? "1 video added or updated." : "\(count.formatted()) videos added or updated."
-                } catch { report(error) }
-            }
-            Button("Cancel", role: .cancel) { pending = nil }
-        } message: { archive in
-            let count = archive.entries.count
-            let total = count == 1 ? "1 video" : "\(count.formatted()) videos"
-            Text("\(total) saved \(archive.exportedAt.formatted(date: .abbreviated, time: .shortened)). If a video is already here, the newer play position wins. Nothing will be deleted.")
-        }
+        .modifier(BackupImporter(kind: .history, importing: $importing, message: $message))
         .confirmationDialog("Clear history for \(name) on this device?",
                             isPresented: $confirmClear, titleVisibility: .visible) {
             Button("Clear history", role: .destructive) {
@@ -99,9 +84,7 @@ struct WatchHistorySettingsView: View {
             }
         }
         .onChange(of: library.profile) { _, _ in
-            confirmImport = false
             confirmClear = false
-            pending = nil
             message = nil
         }
     }
@@ -114,19 +97,6 @@ struct WatchHistorySettingsView: View {
             do {
                 document = JSONBackupDocument(data: try await library.exportHistory())
                 exporting = true
-            } catch { report(error) }
-        }
-    }
-
-    private func prepareImport(_ url: URL) {
-        busy = true
-        Task {
-            defer { busy = false }
-            do {
-                let archive = try await WatchHistoryArchive.read(from: url)
-                guard target == library.profile else { throw WatchHistoryArchive.Failure.profileChanged }
-                pending = archive
-                confirmImport = true
             } catch { report(error) }
         }
     }

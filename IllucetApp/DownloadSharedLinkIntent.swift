@@ -137,11 +137,6 @@ struct DownloadSharedLinkIntent: LiveActivityIntent, ProgressReportingIntent {
             try await model.deferShortcut(request, message: reason, automatic: false)
             return "Link saved. Open Illucet to review it."
         }
-        if model.presentsOnboarding {
-            let message = "Open Illucet to finish setup. Your link is saved."
-            try await model.deferShortcut(request, message: message, automatic: false)
-            return message
-        }
         return try await runDownload(request, began: began, extended: extended)
     }
 

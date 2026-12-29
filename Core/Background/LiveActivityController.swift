@@ -12,7 +12,7 @@ actor LiveActivityController {
     private var pending: (jobs: [DownloadJob], enabled: Bool, intentStart: Bool)?
 
     func synchronize(jobs: [DownloadJob], enabled: Bool, intentStart: Bool = false) async {
-        pending = (jobs, enabled, intentStart || pending?.intentStart == true)
+        pending = (jobs.filter { !$0.isFlowDownload }, enabled, intentStart || pending?.intentStart == true)
         guard !synchronizing else { return }
         synchronizing = true
         defer { synchronizing = false }

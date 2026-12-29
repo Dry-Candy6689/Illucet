@@ -376,7 +376,13 @@ struct OutputCorrectnessTests {
         #expect(normalized.loudnessNormalization)
         #expect(normalized.audioBitrateKbps == nil)
         #expect(normalized.audioRateControl == nil)
-        #expect(normalized.thumbnailBehavior == .separate)
+        #expect(normalized.thumbnailBehavior == .embed)
+        #expect(!normalized.savesThumbnailSeparately)
+        var requested = normalized
+        requested.selectedAudioFormatID = "140"
+        #expect(throws: OutputCompatibilityError.incompatibleContainer(OutputConversionPlanner.unsupportedAudioCover)) {
+            try OutputCapabilityMatrix.validate(requested, metadata: DeveloperFixtures.media)
+        }
         #expect(normalized.subtitleDelivery == .none)
         #expect(!normalized.splitChapters)
         #expect(normalized.bundleStyle == .zip)
@@ -418,6 +424,57 @@ struct OutputCorrectnessTests {
         #expect(plan.fileExtension == "webm")
         #expect(plan.strategy == .extractOriginalAudio)
         #expect(plan.expectedAudioCodec == .opus)
+    }
+
+    @Test @MainActor
+    func changingArtworkPreservesManualAudioAndBestRestoresOriginal() async throws {
+        let root = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let model = IllucetAppModel(persistence: IllucetPersistence(rootURL: root), fixtureModeOverride: true)
+        await model.startupTask?.value
+        defer { model.saveTask?.cancel() }
+        model.analyzedMetadata = DeveloperFixtures.media
+        model.configuration = AppSettings.defaults.configuration()
+        model.selectMode(.audioOnly)
+        model.configuration.selectedAudioFormatID = "140"
+        model.configuration.formatSelectionProvenance = .manual
+        model.selectThumbnailBehavior(.separate)
+        model.selectThumbnailBehavior(.embed)
+        #expect(model.configuration.selectedAudioFormatID == "140")
+        #expect(model.configuration.formatSelectionProvenance == .manual)
+        model.applyPreset(.audio)
+        #expect(model.configuration.audioCodec == .mp3)
+        model.applyPreset(.best)
+        #expect(model.configuration.selectedAudioFormatID == "251")
+        #expect(model.configuration.audioCodec == .original)
+        #expect(model.configuration.thumbnailBehavior == .embed)
+    }
+
+    @Test
+    func audioCoverKeepsTheBestSourceAndExplicitImageChoices() throws {
+        let metadata = DeveloperFixtures.media
+        var audio = OutputCapabilityMatrix.selectingMode(.audioOnly, in: AppSettings.defaults.configuration())
+        #expect(audio.thumbnailBehavior == .embed)
+        #expect(audio.cropArtworkSquare)
+        FormatSelection.applyAutomaticSelection(to: &audio, metadata: metadata)
+        #expect(audio.selectedAudioFormatID == "251")
+        let plan = try OutputCapabilityMatrix.makePlan(configuration: audio, metadata: metadata)
+        #expect(plan.strategy == .extractOriginalAudio && !plan.needsConversion)
+        #expect(plan.fileExtension == "opus" && plan.requireArtwork)
+        #expect(!audio.savesThumbnailSeparately)
+        audio.bundleStyle = .mediaAndThumbnail
+        let both = OutputCapabilityMatrix.normalized(audio)
+        #expect(both.thumbnailBehavior == .separateAndEmbed)
+        let justCover = OutputCapabilityMatrix.selectingThumbnailBehavior(.embed, in: both)
+        #expect(justCover.bundleStyle == .mediaOnly && !justCover.savesThumbnailSeparately)
+        let separate = OutputCapabilityMatrix.selectingThumbnailBehavior(.separate, in: justCover)
+        #expect(separate.savesThumbnailSeparately)
+        #expect(try OutputCapabilityMatrix.makePlan(configuration: separate, metadata: metadata).fileExtension == "webm")
+        var preset = QuickStartPresetLibrary.defaults[1]
+        preset.configuration.thumbnailBehavior = .embed
+        let resolved = try preset.resolvedConfiguration(metadata: metadata)
+        #expect(resolved.selectedAudioFormatID == audio.selectedAudioFormatID)
+        #expect(resolved.thumbnailBehavior == .embed && !resolved.savesThumbnailSeparately)
     }
 
     @Test

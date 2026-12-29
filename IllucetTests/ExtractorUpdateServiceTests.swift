@@ -213,6 +213,35 @@ struct ExtractorUpdateServiceTests {
             == original)
     }
 
+    @Test func verifiedInstalledRuntimeRecoversOnlyItsOwnPendingOffer() {
+        var saved = status(active: "2026.10.05.230001")
+        saved.activeChannel = .nightly
+        saved.lastCheckedChannel = .nightly
+        saved.lastCheckedAt = .now
+        saved.availableRelease = .init(channel: .nightly, version: "2026.10.06.230001", publishedAt: .now)
+        saved.state = .updateAvailable
+
+        var verified = saved
+        verified.invalidateCheck()
+        var matching = verified
+        matching.restoreInstalledOffer(from: saved, channel: .nightly)
+        #expect(matching == saved)
+
+        var changed = verified
+        changed.activeYTDLPVersion = "2026.10.06.230001"
+        var rollback = verified
+        rollback.activeChannel = nil
+        var staged = verified
+        staged.state = .staged
+        for before in [changed, rollback, staged] {
+            var current = before
+            current.restoreInstalledOffer(from: saved, channel: .nightly)
+            #expect(current == before)
+        }
+        verified.restoreInstalledOffer(from: saved, channel: .stable)
+        #expect(verified.availableRelease == nil)
+    }
+
     @Test
     func restoringAnOlderAppSnapshotUsesTheActualBundledVersions() {
         var snapshot = IllucetSnapshot.empty

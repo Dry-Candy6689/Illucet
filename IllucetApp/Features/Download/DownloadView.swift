@@ -18,7 +18,6 @@ struct DownloadView: View {
                             hero
                                 .id(DownloadFocusTarget.top)
                             URLCard
-                                .pipAnchor(.link)
                                 .id(DownloadFocusTarget.mediaLink)
                             if let text = model.clipboardBulkSuggestion {
                                 Button { model.clipboardBulkSuggestion = nil; model.openBulkImport(text: text) } label: {
@@ -72,20 +71,6 @@ struct DownloadView: View {
                     ) {
                         URLFieldFocused = false
                     }
-                    .task(id: model.pipGuideStep) { @MainActor in
-                        let step = model.pipGuideStep
-                        guard let step, [.welcome, .link, .presets, .finish].contains(step) else { return }
-                        URLFieldFocused = false
-                        await Task.yield()
-                        guard !Task.isCancelled, model.selectedTab == .download else { return }
-                        withAnimation(systemReduceMotion ? nil : .easeInOut(duration: 0.25)) {
-                            if step == .welcome || step == .finish {
-                                model.tabScrollStates[.download]?.position.scrollTo(edge: .top)
-                            } else {
-                                proxy.scrollTo(step == .presets ? DownloadFocusTarget.quickStart : step == .link ? .mediaLink : .top, anchor: .top)
-                            }
-                        }
-                    }
                     .onChange(of: model.downloadTopRequest) { _, request in
                         if request != nil { URLFieldFocused = false }
                     }
@@ -124,6 +109,9 @@ struct DownloadView: View {
                         HStack(spacing: 5) {
                             Image(systemName: "list.bullet")
                             if !dynamicTypeSize.isAccessibilitySize { Text("Queue").font(.subheadline.weight(.medium)) }
+                            if model.queueTabBadge == .completed {
+                                QueueCompletionDot().offset(y: -5)
+                            }
                         }
                     }
                     .accessibilityLabel("Queue")
@@ -322,7 +310,6 @@ struct DownloadView: View {
                 subtitle: "Your favorite settings, ready to go",
                 systemImage: "bolt"
             )
-            .pipAnchor(.presets)
             if model.quickStartPresets.isEmpty {
                 ContentUnavailableView {
                     Label("No presets", systemImage: "bolt.slash")
@@ -336,7 +323,6 @@ struct DownloadView: View {
                 ) {
                     ForEach(model.quickStartPresets) { preset in
                         quickPreset(preset)
-                            .pipAnchor(.presets, active: preset.id == model.quickStartPresets.first?.id)
                     }
                 }
             }

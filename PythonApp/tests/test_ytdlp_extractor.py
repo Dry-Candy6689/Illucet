@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import sys
+import time
 import types
 import unittest
 from unittest.mock import patch
@@ -1406,8 +1407,8 @@ class YTDLPExtractorTests(unittest.TestCase):
         key = "UC" + "A" * 22
         row = {"id": key, "channel_id": key, "ie_key": "YoutubeTab", "title": "Channel",
                "thumbnails": [{"url": "//yt3.ggpht.com/picture_id=s88-c-k-c0x00ffffff-no-rj-mo"}]}
-        self.assertEqual(search_page._creator(row)["avatarID"], "picture_id")
-        self.assertIsNone(search_page._creator(dict(row, channel_id="UC" + "B" * 22)))
+        self.assertEqual(channel_page._creator(row)["avatarID"], "picture_id")
+        self.assertIsNone(channel_page._creator(dict(row, channel_id="UC" + "B" * 22)))
 
         class Mismatch(_FakePlaylistYoutubeDL):
             def extract_info(self, url, download=False):
@@ -1416,6 +1417,20 @@ class YTDLPExtractorTests(unittest.TestCase):
             search_page.playlist({"playlist": "PLbbbbbbbb"}, ydl_factory=Mismatch)
         with self.assertRaises(extractor.SafeExtractionFailure):
             search_page.playlist({"playlist": "https://example.org"}, ydl_factory=Mismatch)
+
+    def test_home_topics_use_an_isolated_public_reader(self) -> None:
+        query = {"action": "watch_search", "query": "nature", "page": 0}
+        with patch.object(extractor.YoutubeDL, "extract_info", return_value={"entries": []}) as read:
+            for extra in ({}, {"shorts": True}):
+                result = json.loads(illucet_bridge.handle_public_watch_request(json.dumps(query | extra)))
+                self.assertTrue(result.get("ok"), result.get("error"))
+                self.assertEqual(result.get("data"), [])
+            self.assertEqual(read.call_count, 2)
+            for extra in ({"cookiefile": "private"}, {"engine_preferences": {}}, {"headers": {}},
+                          {"query": "https://example.invalid"}, {"page": 9}):
+                bad = json.loads(illucet_bridge.handle_public_watch_request(json.dumps(query | extra)))
+                self.assertFalse(bad.get("ok"))
+            self.assertEqual(read.call_count, 2)
 
     def test_watch_search_returns_guest_metadata_without_transport_or_private_rows(self) -> None:
         rows = extractor.watch_search(
@@ -1449,6 +1464,8 @@ class YTDLPExtractorTests(unittest.TestCase):
         picture = "ytc/AbC234_D1-a"
         url = "https://yt3.ggpht.com/" + picture + "=s68-c-k-c0x00ffffff-no-rj"
         self.assertEqual(extractor._watch_avatar(url), picture)
+        self.assertEqual(extractor._watch_avatar(url.replace("=s68", "=w88-h88")), picture)
+        self.assertEqual(extractor._watch_avatar(url.removeprefix("https:")), picture)
         self.assertEqual(extractor._watch_avatar(url.replace("ggpht", "googleusercontent")), picture)
         for bad in (url + "?sig=secret", url + "#private", url.replace("https", "http"),
                     url.replace("ggpht.com", "ggpht.com.invalid"), url.replace("ytc", ".."), None, 1):
@@ -1456,9 +1473,47 @@ class YTDLPExtractorTests(unittest.TestCase):
         entry = dict(id="AbCdEf123_-", title="Sample", channel_id=channel)
         self.assertEqual(extractor._watch_video(entry, {channel: picture})["avatarID"], picture)
         self.assertNotIn("avatarID", extractor._watch_video(entry, {"other": picture}))
+        clip = entry | {"url": "https://www.youtube.com/shorts/AbCdEf123_-",
+                        "thumbnails": [{"url": "//i.ytimg.com/vi/Other456_X-/oar3.jpg"},
+                                       {"url": "//i.ytimg.com/vi_webp/AbCdEf123_-/oar1.webp?sqp=must-not-leak"}]}
+        row = extractor._watch_video(clip)
+        self.assertEqual(row["portrait"], "oar1")
+        self.assertNotIn("must-not-leak", json.dumps(row))
         values = extractor._watch_comments([dict(id="a", text="Hi", author_thumbnail=url)], 5)
         self.assertEqual(values[0]["avatarID"], picture)
         self.assertNotIn("https", json.dumps(values))
+
+    def test_watch_listing_creator_respects_owner_and_video_across_layouts(self) -> None:
+        channel, other = "UC" + "a" * 22, "UC" + "b" * 22
+        video = {"id": "sampleFilm1", "title": "A video"}
+        name = "Sample channel"
+        token = "ytc/RealChannel123"
+        url = "https://yt3.ggpht.com/" + token + "=s68-c-k-c0x00ffffff-no-rj-mo,authuser=0"
+        command = {"browseEndpoint": {"browseId": channel}}
+        text = {"content": name, "commandRuns": [{"onTap": {"innertubeCommand": command}}]}
+        portrait = {"avatar": {"avatarViewModel": {"image": {"sources": [{"url": url}]}}},
+                    "rendererContext": {"commandContext": {"onTap": {"innertubeCommand": command}}}}
+        modern = {"contentId": video["id"], "metadata": {"lockupMetadataViewModel": {
+            "image": {"decoratedAvatarViewModel": portrait},
+            "metadata": {"contentMetadataViewModel": {
+                "metadataRows": [{"metadataParts": [{"text": text}]}]}}}}}
+        legacy = {"videoId": video["id"], "ownerText": {"runs": [{"text": name, "navigationEndpoint": command}]},
+                  "channelThumbnail": {"thumbnails": [{"url": url}]}}
+        for renderer in (modern, legacy):
+            item, pictures = video.copy(), {}
+            extractor._watch_listing_creator(item, renderer, pictures)
+            row = extractor._watch_video(item, pictures)
+            self.assertEqual((row["channelID"], row["creator"], row["avatarID"]), (channel, name, token))
+            for wrong in ({"channel_id": other}, {"id": "sampleFilm2"}, {"ie_key": "YoutubeTab"}):
+                mismatched, pictures = video | wrong, {}
+                extractor._watch_listing_creator(mismatched, renderer, pictures)
+                self.assertEqual(mismatched, video | wrong)
+                self.assertFalse(pictures)
+        portrait["rendererContext"]["commandContext"]["onTap"]["innertubeCommand"] = {
+            "browseEndpoint": {"browseId": other}}
+        pictures = {}
+        extractor._watch_listing_creator(video, modern, pictures)
+        self.assertFalse(pictures)
 
     def test_watch_search_rejects_transport_options_and_invalid_queries(self) -> None:
         for change in ({"page": True}, {"page": -1}, {"page": 5}, {"query": "\n"},
@@ -1519,6 +1574,54 @@ class YTDLPExtractorTests(unittest.TestCase):
             with self.subTest(change=change), self.assertRaises(extractor.SafeExtractionFailure):
                 channel_page.watch_channel({"channel": channel, **change}, ydl_factory=Uploads)
 
+    def test_watch_home_keeps_creator_channel_shelves_separate_from_video_bylines(self):
+        owner, studio, podcast = ("UC" + name * 21 + "A" for name in "ABC")
+
+        def card(key, name):
+            return {"gridChannelRenderer": {
+                "channelId": key, "title": {"simpleText": name},
+                "navigationEndpoint": {"browseEndpoint": {"browseId": key, "canonicalBaseUrl": "/@" + name},
+                                       "clickTrackingParams": "must-not-leak"},
+                "thumbnail": {"thumbnails": [{"url": "//yt3.googleusercontent.com/studio_image=s88-c-k"}]},
+                "subscriberCountText": {"simpleText": "1.31M subscribers"}}}
+
+        def shelf(title, items):
+            return {"shelfRenderer": {"title": {"runs": [{"text": title}]},
+                                      "content": {"horizontalListRenderer": {"items": items}}}}
+
+        one = card(studio, "Studio")
+        two = card(podcast, "Podcast")
+        del two["gridChannelRenderer"]["subscriberCountText"]
+        two["gridChannelRenderer"]["videoCountText"] = {"simpleText": "93 videos"}
+        two["gridChannelRenderer"]["thumbnail"] = {"thumbnails": [{"url": "https://elsewhere.test/must-not-leak"}]}
+        mismatch = card(podcast, "Wrong")
+        mismatch["gridChannelRenderer"]["channelId"] = studio
+        nested = {"videoRenderer": {"owner": card(podcast, "Byline")}}
+        videos = [{"lockupViewModel": {"contentType": "LOCKUP_CONTENT_TYPE_VIDEO", "contentId": str(i)}}
+                  for i in range(42)]
+        items = [shelf("Uploads", videos[:3] + [nested]),
+                 shelf("🔥 Team", [None, {}, card(owner, "Owner"), mismatch, one, one]),
+                 shelf("More", videos[3:]), shelf("Podcasts", [one, two]), shelf("Duplicate", [two])]
+        with channel_page.YoutubeDL({"quiet": True, "skip_download": True}) as ydl:
+            ie = channel_page.YoutubeTabIE(ydl)
+            ie._extract_lockup_view_model = lambda item: {"id": item["contentId"]}
+            movies, groups = channel_page._home(ie, items, owner)
+            self.assertEqual(len(movies), 36)
+            self.assertEqual([(g["title"], g["after"]) for g in groups], [("🔥 Team", 3), ("Podcasts", 36)])
+            self.assertEqual([c["id"] for g in groups for c in g["channels"]], [studio, podcast])
+            first, last = (group["channels"][0] for group in groups)
+            self.assertEqual((first["name"], first["handle"], first["avatarID"], first["followers"]),
+                             ("Studio", "@Studio", "studio_image", 1_310_000))
+            self.assertIsNone(last["avatarID"])
+            self.assertIsNone(last["followers"])
+            self.assertNotIn("must-not-leak", json.dumps(groups))
+            self.assertEqual(channel_page._home(ie, [shelf("Empty", [nested])], owner), ([], []))
+            links = [card("UC" + str(i).zfill(21) + "A", "Other") for i in range(60)]
+            movies, groups = channel_page._home(ie, [shelf("", links)], owner)
+            self.assertEqual(movies, [])
+            self.assertEqual(len(groups[0]["channels"]), 48)
+            self.assertEqual(groups[0]["after"], 0)
+
     def test_channel_art_about_links_and_post_polls_do_not_copy_renderer_commands(self) -> None:
         owner = "UC" + "A" * 22
         header = {"metadata": {"contentMetadataViewModel": {"metadataRows": [
@@ -1576,17 +1679,84 @@ class YTDLPExtractorTests(unittest.TestCase):
             with self.assertRaises(extractor.SafeExtractionFailure):
                 channel_page.watch_channel({"channel": "UC" + "A" * 22, **bad}, ydl_factory=_FakePlaylistYoutubeDL)
 
+    def test_only_explicit_watch_captions_build_original_webvtt_without_changing_downloads(self) -> None:
+        from copy import deepcopy
+        from yt_dlp.extractor.youtube import YoutubeIE, _video
+
+        video_id = "AbCdEf123_-"
+        base = "https://www.youtube.com/api/timedtext?v=" + video_id + "&lang="
+        languages = [{"languageCode": f"x{index}", "languageName": {"simpleText": "Example"}}
+                     for index in range(150)]
+        captions = [{"languageCode": "en", "vssId": "a.en", "kind": "asr", "baseUrl": base + "en",
+                     "isTranslatable": True, "name": {"simpleText": "English (auto-generated)"}},
+                    {"languageCode": "es", "vssId": ".es", "baseUrl": base + "es",
+                     "name": {"simpleText": "Spanish"}}]
+        # Run the bundled reader's real caption builder. No network, downloaded
+        # packages, JavaScript or live player data are required.
+        provider_calls = []
+        response = {"videoDetails": {"videoId": video_id, "title": "Clip", "lengthSeconds": "60", "isPrivate": False},
+                    "streamingData": {_video.STREAMING_DATA_CLIENT_NAME: "visionos",
+                                      _video.STREAMING_DATA_INNERTUBE_CONTEXT: {"client": {"clientName": "VISIONOS"}},
+                                      _video.STREAMING_DATA_FETCH_SUBS_PO_TOKEN: lambda **kwargs: provider_calls.append(True)},
+                    "captions": {"playerCaptionsTracklistRenderer": {"captionTracks": captions}}}
+        menu = {"captions": {"playerCaptionsTracklistRenderer": {"translationLanguages": languages}}}
+        original = YoutubeIE._SUBTITLE_FORMATS
+        def read(**kwargs):
+            with extractor._watch_video_client(extractor._options(extractor._SafeLogger())) as ydl:
+                extractor._watch_artwork(ydl, search=False, **kwargs)
+                reader = ydl.get_info_extractor("Youtube")
+                with (patch.object(ydl, "urlopen", side_effect=AssertionError("network access")),
+                      patch.object(reader, "_download_initial_webpage", return_value=None),
+                      patch.object(reader, "_download_initial_data", return_value={"contents": {}}),
+                      patch.object(reader, "_get_requested_clients", return_value=["visionos"]),
+                      patch.object(YoutubeIE, "_extract_player_responses", return_value=(deepcopy([menu, response]), {})),
+                      patch.object(reader, "_list_formats", return_value=([], "not_live", [{"vcodec": "avc1"}], {}))):
+                    info = reader._real_extract("https://www.youtube.com/watch?v=" + video_id)
+            return info, [item for key in ("subtitles", "automatic_captions")
+                          for variants in info[key].values() for item in variants]
+
+        hints = set()
+        self.assertEqual(read(related=(video_id, []), caption_hints=hints)[1], [])
+        self.assertEqual(hints, {video_id})
+        self.assertEqual(read(reply_links={})[1], [])
+        self.assertEqual(provider_calls, [])
+        info, tracks = read(caption_only=True)
+        self.assertGreater(len(tracks), 0)
+        self.assertLessEqual(len(tracks), 3)
+        self.assertTrue(all(t["ext"] == "vtt" and "tlang=" not in t["url"] for t in tracks))
+        for language in ("en", "es"):
+            self.assertIn("lang=" + language, extractor._watch_caption(info, video_id, language))
+        # Follow the actual public bridge for an HLS-only title. The CC read
+        # must not fetch the manifest again just to find its text track.
+        response["microformat"] = {"playerMicroformatRenderer": {"isUnlisted": False}}
+        command = {"action": "watch_caption", "id": video_id, "language": "es"}
+        with (patch.object(extractor.YoutubeDL, "urlopen", side_effect=AssertionError("network access")),
+              patch.object(YoutubeIE, "_download_initial_webpage", return_value=None),
+              patch.object(YoutubeIE, "_download_initial_data", return_value={"contents": {}}),
+              patch.object(YoutubeIE, "_get_requested_clients", return_value=["visionos"]),
+              patch.object(YoutubeIE, "_extract_player_responses", return_value=(deepcopy([menu, response]), {})),
+              patch.object(YoutubeIE, "_list_formats", return_value=([], "not_live", [], {}))):
+            result = json.loads(illucet_bridge.handle_public_watch_request(json.dumps(command)))
+            self.assertTrue(result.get("ok"), result.get("error"))
+            self.assertEqual(result["data"]["id"], video_id)
+            self.assertIn("lang=es", result["data"]["url"])
+            for extra in ({"cookiefile": "private"}, {"engine_preferences": {}}, {"fullCatalog": 1}):
+                bad = json.loads(illucet_bridge.handle_public_watch_request(json.dumps(command | extra)))
+                self.assertFalse(bad["ok"])
+        self.assertEqual(original, YoutubeIE._SUBTITLE_FORMATS)
+        self.assertGreater(len(original), 1)
+
     def test_watch_stream_has_no_account_and_only_uses_matching_public_combined_media(self) -> None:
         request = {"action": "watch_stream", "id": "AbCdEf123_-"}
         movie = dict(protocol="https", ext="mp4", height=360, acodec="mp4a.40.2", vcodec="avc1.64001F",
-                     url="https://example.googlevideo.com/videoplayback", http_headers={"Authorization": "private"})
+                     url="https://example.googlevideo.com/videoplayback", http_headers={"User-Agent": "fixture"})
         data = dict(id=request["id"], availability="public", formats=[
             movie, dict(movie, protocol="m3u8_native", height=720, url="https://host.googlevideo.com/index.m3u8"),
             dict(movie, height=1080, url="https://unrelated.invalid/videoplayback"),
             dict(movie, height=1080, acodec="none"), dict(movie, height=1080, has_drm=True)])
 
         class Sources(_FakePlaylistYoutubeDL):
-            def extract_info(self, url, *, download):
+            def extract_info(self, url, *, download, process=True):
                 assert not download
                 assert url == "https://www.youtube.com/watch?v=AbCdEf123_-"
                 return data
@@ -1594,34 +1764,144 @@ class YTDLPExtractorTests(unittest.TestCase):
         response = extractor.watch_stream(request, ydl_factory=Sources)
         self.assertEqual([source["height"] for source in response["sources"]], [720, 360])
         self.assertNotIn("captionURL", response["sources"][0])
+        self.assertNotIn("canExpand", response)
         published = "https://www.youtube.com/api/timedtext?v=AbCdEf123_-&fmt=vtt&lang=en"
         other = published.replace("lang=en", "lang=es")
         data["subtitles"] = {"es": [dict(ext="vtt", url=other)]}
         data["automatic_captions"] = {"en-orig": [dict(ext="vtt", url=published)]}
-        self.assertEqual(extractor.watch_stream(request, ydl_factory=Sources)["sources"][0]["captionURL"], published)
-        self.assertEqual(extractor.watch_stream(dict(request, language="es"), ydl_factory=Sources)["sources"][0]["captionURL"], other)
+        with patch.object(extractor, "_watch_caption", side_effect=AssertionError("eager caption lookup")):
+            self.assertNotIn("timedtext", json.dumps(extractor.watch_stream(request, ydl_factory=Sources)))
+        cc = dict(request, action="watch_caption")
+        self.assertEqual(extractor.watch_caption(cc, ydl_factory=Sources), {"id": request["id"], "url": published})
+        self.assertEqual(extractor.watch_caption(dict(cc, language="es"), ydl_factory=Sources)["url"], other)
+        for change in (dict(age_limit=18), dict(availability="private"), dict(has_drm=True)):
+            with patch.dict(data, change):
+                self.assertNotIn("url", extractor.watch_caption(cc, ydl_factory=Sources))
+        with patch.dict(data, {"id": "ZbCdEf123_-"}), self.assertRaises(extractor.SafeExtractionFailure):
+            extractor.watch_caption(cc, ydl_factory=Sources)
+        with self.assertRaises(extractor.SafeExtractionFailure):
+            extractor.watch_caption(dict(cc, cookiefile="invalid"), ydl_factory=Sources)
         del data["automatic_captions"]
         for invalid in (published.replace("youtube.com", "example.com"), published.replace("vtt", "json3"),
                         published + "&v=AbCdEf123_-", published.replace("AbCdEf123_-", "ZbCdEf123_-"),
                         published + "&tlang=ru", published.replace("api/timedtext", "watch")):
             data["subtitles"] = {"en": [dict(ext="vtt", url=invalid)]}
-            self.assertNotIn("captionURL", extractor.watch_stream(request, ydl_factory=Sources)["sources"][0])
+            self.assertIsNone(extractor.watch_caption(cc, ydl_factory=Sources).get("url"))
+        data["subtitles"] = {"en": [dict(ext="vtt", url=published, http_headers={"Authorization": "fixture"})]}
+        self.assertIsNone(extractor.watch_caption(cc, ydl_factory=Sources).get("url"))
         with self.assertRaises(extractor.SafeExtractionFailure):
             extractor.watch_stream(dict(request, language="en&v=other"), ydl_factory=Sources)
-        self.assertNotIn("Authorization", json.dumps(response))
+        self.assertNotIn("User-Agent", json.dumps(response))
         self.assertNotIn("cookiefile", Sources.last_options)
-        for change in (dict(age_limit=18), dict(availability="private"), dict(playable_in_embed=False),
+        with patch.dict(data, {"playable_in_embed": False}):
+            native = extractor.watch_stream(request, ydl_factory=Sources)
+            self.assertEqual([row["height"] for row in native["sources"]], [720, 360])
+            self.assertTrue(all(row["allowsEmbedding"] is False for row in native["sources"]))
+            self.assertNotIn("canExpand", native)
+            with patch.dict(data, {"formats": [dict(movie, has_drm=True)]}):
+                with self.assertRaises(extractor.SafeExtractionFailure) as raised:
+                    extractor.watch_stream(request, ydl_factory=Sources)
+                self.assertEqual(raised.exception.code, "embedding_disabled")
+                self.assertFalse(raised.exception.retryable)
+        second = dict(movie, height=240, url="https://example.googlevideo.com/other.mp4")
+        with patch.dict(data, {"formats": [movie, movie, second]}):
+            native = extractor.watch_stream(request, ydl_factory=Sources)
+            self.assertEqual([row["url"] for row in native["sources"]], [movie["url"], second["url"]])
+        later = extractor.time.time() + 60
+        with patch.dict(data, {"formats": [dict(movie, available_at=later), second]}):
+            native = extractor.watch_stream(request, ydl_factory=Sources)
+            self.assertEqual([row["url"] for row in native["sources"]], [second["url"], movie["url"]])
+            self.assertEqual(native["sources"][1]["availableAt"], later)
+        with patch.dict(data, {"formats": [movie, movie]}):
+            self.assertEqual(len(extractor.watch_stream(request, ydl_factory=Sources)["sources"]), 1)
+        for change in (dict(age_limit=18), dict(availability="private"),
                        dict(is_live=True), dict(has_drm=True)):
             original = dict(data)
             data.update(change)
-            self.assertEqual(extractor.watch_stream(request, ydl_factory=Sources)["sources"], [])
+            blocked = extractor.watch_stream(request, ydl_factory=Sources)
+            self.assertEqual(blocked["sources"], [])
+            self.assertNotIn("retryable", blocked)
             data.clear()
             data.update(original)
+        data["formats"] = [dict(movie, acodec="none")]
+        self.assertTrue(extractor.watch_stream(request, ydl_factory=Sources)["retryable"])
+        self.assertEqual(Sources.last_options["extractor_args"]["youtube"]["player_client"], ["visionos"])
+        full = extractor.watch_stream(dict(request, fullCatalog=True), ydl_factory=Sources)
+        self.assertNotIn("retryable", full)
+        self.assertNotIn("player_client", Sources.last_options["extractor_args"]["youtube"])
+        self.assertNotIn("cookiefile", Sources.last_options)
+        with self.assertRaises(extractor.SafeExtractionFailure):
+            extractor.watch_stream(dict(request, fullCatalog="1"), ydl_factory=Sources)
+        data["formats"][0]["has_drm"] = True
+        self.assertNotIn("retryable", extractor.watch_stream(request, ydl_factory=Sources))
         with self.assertRaises(extractor.SafeExtractionFailure):
             extractor.watch_stream(dict(request, account_cookies=[]), ydl_factory=Sources)
         data.update(id="ZbCdEf123_-")
         with self.assertRaises(extractor.SafeExtractionFailure):
             extractor.watch_stream(request, ydl_factory=Sources)
+
+    def test_watch_catalog_expansion_requires_public_unbound_formats(self) -> None:
+        request = {"action": "watch_stream", "id": "AbCdEf123_-"}
+        playable = dict(protocol="https", ext="mp4", height=360, acodec="mp4a", vcodec="avc1",
+                        url="https://example.googlevideo.com/movie.mp4")
+
+        def resolve(*rows, **metadata):
+            class Sources(_FakePlaylistYoutubeDL):
+                def extract_info(self, url, *, download):
+                    assert not download
+                    info = dict(id=request["id"], availability="public", formats=list(rows))
+                    return dict(info, **metadata)
+            return extractor.watch_stream(request, ydl_factory=Sources)
+
+        ready = resolve(playable)
+        self.assertIs(ready.get("canExpand"), True)
+        self.assertNotIn("retryable", ready)
+        retryable = resolve(dict(playable, vcodec="vp9"))
+        self.assertIs(retryable.get("retryable"), True)
+        self.assertNotIn("canExpand", retryable)
+        unlisted = resolve(playable, availability="unlisted")
+        self.assertEqual(unlisted["sources"], ready["sources"])
+        self.assertNotIn("canExpand", unlisted)
+        self.assertNotIn("retryable", resolve(dict(playable, vcodec="vp9"), availability="unlisted"))
+        for change in ({"availability": "private"}, {"age_limit": 18},
+                       {"availability": "private", "playable_in_embed": False},
+                       {"is_live": True}, {"live_status": "is_upcoming"}, {"live_status": "post_live"},
+                       {"has_drm": True}, {"cookies": "must-not-leak"}, {"request_data": b"fixture"},
+                       {"http_headers": {"Cookie": "must-not-leak"}}):
+            with self.subTest(metadata=list(change)):
+                self.assertEqual(resolve(playable, **change), {"id": request["id"], "sources": []})
+        for change in ({"cookies": "must-not-leak"}, {"request_data": b"fixture"}, {"has_drm": True},
+                       {"http_headers": {" aUThorization ": "must-not-leak"}},
+                       {"http_headers": {"Cookie": "must-not-leak"}},
+                       {"http_headers": {"Proxy-Authorization": "must-not-leak"}}):
+            with self.subTest(format_fields=list(change)):
+                bound = dict(playable, **change, url="https://example.googlevideo.com/other.mp4", height=1080)
+                self.assertEqual(resolve(bound), {"id": request["id"], "sources": []})
+                self.assertEqual(resolve(playable, bound), {"id": request["id"], "sources": ready["sources"]})
+
+    def test_watch_missing_availability_can_only_repeat_the_quick_check(self) -> None:
+        request = {"action": "watch_stream", "id": "AbCdEf123_-"}
+        row = dict(protocol="https", ext="mp4", height=360, acodec="mp4a", vcodec="avc1",
+                   url="https://example.googlevideo.com/movie.mp4")
+        data = dict(id=request["id"], formats=[row])
+
+        class Sources(_FakePlaylistYoutubeDL):
+            def extract_info(self, url, *, download):
+                assert not download
+                return data
+
+        empty = {"id": request["id"], "sources": []}
+        with self.assertRaises(extractor.SafeExtractionFailure) as caught:
+            extractor.watch_stream(request, ydl_factory=Sources)
+        self.assertEqual(caught.exception.code, "incomplete_availability")
+        self.assertTrue(caught.exception.retryable)
+        self.assertEqual(extractor.watch_stream(dict(request, fullCatalog=True), ydl_factory=Sources), empty)
+        for change in ({"availability": "needs_auth"}, {"availability": "subscriber_only"},
+                       {"playable_in_embed": False}, {"age_limit": 18}, {"is_live": True},
+                       {"entries": []}, {"has_drm": True}, {"cookies": "session"}, {"formats": []},
+                       {"formats": [dict(row, has_drm=True)]}, {"formats": [row, dict(row, cookies="session")]}):
+            with self.subTest(fields=list(change)), patch.dict(data, change):
+                self.assertEqual(extractor.watch_stream(request, ydl_factory=Sources), empty)
 
     def test_watch_hls_uses_one_verified_master_or_keeps_the_combined_fallback(self) -> None:
         request = {"action": "watch_stream", "id": "AbCdEf123_-"}
@@ -1652,11 +1932,261 @@ class YTDLPExtractorTests(unittest.TestCase):
         self.assertEqual(resolve(video), resolve())
         self.assertEqual(resolve(audio), resolve())
         for extra in (dict(manifest_url=base + "other.m3u8"), dict(url="https://example.org/track.m3u8"),
-                      dict(has_drm=True), dict(cookies=":private"), dict(hls_aes={}), dict(available_at=-1)):
+                      dict(has_drm=True), dict(cookies=":private"), dict(hls_aes={}), dict(available_at=-1),
+                      dict(http_headers={"Authorization": "fixture"})):
             self.assertEqual(resolve(video, dict(audio, **extra)), resolve())
         self.assertEqual(resolve(video, audio, dict(video, height=720, has_drm=True)), resolve())
         unrelated = "https://example.org/playlist.m3u8"
         self.assertEqual(resolve(dict(video, manifest_url=unrelated), dict(audio, manifest_url=unrelated)), resolve())
+
+    def test_watch_only_pairs_complete_public_tracks_from_the_same_result(self) -> None:
+        request = {"action": "watch_stream", "id": "AbCdEf123_-"}
+        base = "https://host.googlevideo.com/videoplayback?id=match"
+        video = dict(protocol="https", ext="mp4", width=1920, height=1080, vcodec="avc1.64001F",
+                     acodec="none", url=base + "&itag=137", available_at=1)
+        audio = dict(protocol="https", ext="m4a", vcodec="none", acodec="mp4a.40.2", language="en",
+                     url=base + "&itag=140", available_at=3)
+        raw = dict(id=request["id"], availability="public", formats=[video, audio])
+
+        class Sources(_FakePlaylistYoutubeDL):
+            def extract_info(self, url, *, download):
+                assert not download
+                return raw
+
+        def sources(*rows, full_catalog=False):
+            raw["formats"] = list(rows)
+            reply = extractor.watch_stream(dict(request, fullCatalog=full_catalog), ydl_factory=Sources)
+            if full_catalog:
+                self.assertNotIn("canExpand", reply)
+                self.assertNotIn("retryable", reply)
+            return reply["sources"]
+
+        self.assertEqual(sources(video, audio, dict(audio, language="fr", url=base + "&itag=other")),
+                         [dict(url=video["url"], audioURL=audio["url"], hls=False, height=1080, availableAt=3)])
+        better = dict(audio, url=base + "&itag=141")
+        unrelated = dict(better, url=base.replace("match", "other") + "&itag=140")
+        self.assertEqual(sources(video, audio, better, unrelated)[0]["audioURL"], better["url"])
+        self.assertEqual(sources(video), [])
+        self.assertEqual(sources(audio), [])
+        for invalid in (dict(video_id="MnOpQr456_-"), dict(available_at=-1), dict(fragments=[]),
+                        dict(cookies="private"), dict(http_headers={"Cookie": "x"}), dict(has_drm=True),
+                        dict(url="https://example.com/media"), dict(url=base + "&range=2-4"),
+                        dict(url=base.replace("match", "mismatch")), dict(protocol="http_dash_segments"),
+                        dict(url=base + "&v=MnOpQr456_-"), dict(manifest_url=base), dict(preference=-10)):
+            self.assertEqual(sources(video, dict(audio, **invalid)), [])
+            self.assertEqual(sources(dict(video, **invalid), audio), [])
+        self.assertEqual(sources(video, dict(audio, url=video["url"])), [])
+        self.assertEqual(sources(dict(video, vcodec="vp9"), audio), [])
+        self.assertEqual(sources(video, dict(audio, acodec="opus")), [])
+        combined = dict(video, acodec="mp4a", height=360, url=base + "&itag=18")
+        self.assertNotIn("audioURL", sources(video, audio, combined)[0])
+        hls = dict(combined, protocol="m3u8_native", height=1080, url="https://host.googlevideo.com/live.m3u8")
+        quick = sources(hls, combined, video, audio)
+        self.assertEqual([item["url"] for item in quick], [hls["url"], combined["url"]])
+        pair = sources(video, audio)[0]
+        self.assertEqual(sources(combined, video, audio), [quick[1], pair])
+        self.assertEqual(sources(hls, video, audio), [quick[0], pair])
+        self.assertEqual(sources(hls, video, dict(audio, cookies="fixture")), [quick[0]])
+        self.assertEqual(sources(combined, video, dict(audio, url=combined["url"])), [quick[1]])
+        delayed = dict(combined, available_at=time.time() + 120)
+        self.assertEqual(sources(delayed, video, audio)[0], pair)
+        self.assertEqual(sources(hls, combined, video, audio, full_catalog=True), quick)
+        self.assertEqual(sources(hls, video, audio, full_catalog=True), [quick[0], pair])
+        self.assertEqual(sources(combined, video, audio, full_catalog=True), [quick[1], pair])
+        self.assertEqual(sources(delayed, video, audio, full_catalog=True)[0], pair)
+        self.assertEqual(sources(hls, combined, video, full_catalog=True), quick)
+        self.assertEqual(sources(hls, combined, video, dict(audio, cookies="fixture"), full_catalog=True), quick)
+        with patch.dict(raw, {"playable_in_embed": False}):
+            for full in (False, True):
+                self.assertEqual(sources(video, audio, full_catalog=full), [dict(pair, allowsEmbedding=False)])
+                with self.assertRaises(extractor.SafeExtractionFailure) as raised:
+                    sources(video, full_catalog=full)
+                self.assertEqual(raised.exception.code, "embedding_disabled")
+        for fields in (dict(availability="private"), dict(availability="unlisted"),
+                       dict(age_limit=18), dict(has_drm=True)):
+            with patch.dict(raw, fields):
+                self.assertEqual(sources(video, audio), [])
+                self.assertEqual(sources(video, audio, full_catalog=True), [])
+
+    def test_watch_related_reuses_the_exact_guest_page_and_validates_cards(self) -> None:
+        current = "AbCdEf123_-"
+        movie = "MnOpQr456_-"
+        short = "ZbCdEf123_-"
+        channel = "UC" + "A" * 22
+
+        def lockup(video_id):
+            return dict(contentId=video_id, contentType="LOCKUP_CONTENT_TYPE_VIDEO",
+                        rendererContext={"commandContext": {"onTap": {"innertubeCommand": {
+                            "watchEndpoint": {"videoId": video_id},
+                            "commandMetadata": {"webCommandMetadata": {"url": "/watch?v=" + video_id}},
+                            "trackingParams": "must-not-leak"}}}},
+                        metadata={"lockupMetadataViewModel": {
+                            "title": {"content": "Public recommendation"},
+                            "metadata": {"contentMetadataViewModel": {"metadataRows": [{"metadataParts": [
+                                {"text": {"content": "Public creator", "commandRuns": [{"onTap": {"innertubeCommand": {
+                                    "browseEndpoint": {"browseId": channel}}}}]}},
+                                {"text": {"content": "1,234 views"}}, {"text": {"content": "3 days ago"}},
+                            ]}]}}}}, contentImage={"thumbnailViewModel": {"overlays": [
+                                {"thumbnailBottomOverlayViewModel": {"badges": [
+                                    {"thumbnailBadgeViewModel": {"text": "17:46"}}]}}]}})
+
+        clip = {"shortsLockupViewModel": {"entityId": "shorts-shelf-item-" + short,
+                "onTap": {"innertubeCommand": {"reelWatchEndpoint": {"videoId": short}}},
+                "thumbnail": {"sources": [{"url": f"https://i.ytimg.com/vi/{short}/oar1.jpg?must-not-leak"}]},
+                "overlayMetadata": {"primaryText": {"content": "Public Short"}, "secondaryText": {"content": "2K views"}}}}
+        rows = [{"lockupViewModel": lockup(movie)}, {"reelShelfRenderer": {"items": [clip]}},
+                {"lockupViewModel": lockup(movie)}, {"lockupViewModel": lockup(current)},
+                {"shortsLockupViewModel": dict(clip["shortsLockupViewModel"], entityId="shorts-shelf-item-" + movie)},
+                {"adSlotRenderer": {"lockupViewModel": lockup("hidden00001")}},
+                {"lockupViewModel": dict(lockup("hidden00002"), contentType="LOCKUP_CONTENT_TYPE_PLAYLIST")},
+                {"lockupViewModel": dict(lockup("hidden00003"), contentId="hidden00004")},
+                {"lockupViewModel": dict(lockup("hidden00005"), madeForKids=True)},
+                {"lockupViewModel": dict(lockup("hidden00006"), availability="private")},
+                {"lockupViewModel": dict(lockup("hidden00007"), availability="unlisted")},
+                {"lockupViewModel": dict(lockup("hidden00008"), availability="unknown")},
+                {"lockupViewModel": dict(lockup("hidden00009"), badges=[{"metadataBadgeRenderer": {
+                    "style": "BADGE_STYLE_TYPE_MEMBERS_ONLY"}}])}]
+        live = lockup("hidden00011")
+        live["contentImage"]["thumbnailViewModel"]["overlays"] = [{"thumbnailOverlayBadgeViewModel": {
+            "thumbnailBadges": [{"thumbnailBadgeViewModel": {"badgeStyle": "THUMBNAIL_BADGE_STYLE_LIVE"}}]}}]
+        rows.append({"lockupViewModel": live})
+        bad_endpoint = lockup("hidden00010")
+        bad_endpoint["rendererContext"]["commandContext"]["onTap"]["innertubeCommand"]["watchEndpoint"]["playlistId"] = "PLfixture"
+        rows.append({"lockupViewModel": bad_endpoint})
+        initial = {"currentVideoEndpoint": {"watchEndpoint": {"videoId": current}}, "contents": {
+            "twoColumnWatchNextResults": {"secondaryResults": {"secondaryResults": {"results": [
+                {"itemSectionRenderer": {"contents": rows}}, {"continuationItemRenderer": {"token": "must-not-leak"}},
+            ]}}}}}
+        source = dict(protocol="https", height=360, ext="mp4", vcodec="avc1", acodec="mp4a",
+                      url="https://cdn.googlevideo.com/movie")
+        raw = dict(id=current, title="Exact public video", availability="public", formats=[source])
+
+        class Sources(_FakePlaylistYoutubeDL, extractor.YoutubeDL):
+            def add_info_extractor(self, ie):
+                self.watch = ie
+
+            def extract_info(self, url, *, download):
+                assert url == "https://www.youtube.com/watch?v=" + current and not download
+                self.watch._download_initial_data(current, None, None, None)
+                return raw
+
+        with patch("yt_dlp.extractor.youtube.YoutubeIE._download_initial_data", return_value=initial) as load:
+            reply = extractor.watch_stream({"id": current}, ydl_factory=Sources)
+            load.assert_called_once()
+            self.assertEqual([(row["id"], row["isShort"], row["views"]) for row in reply["related"]],
+                             [(movie, False, 1234), (short, True, 2000)])
+            self.assertEqual(reply["related"][0]["creator"], "Public creator")
+            self.assertEqual(reply["related"][0]["channelID"], channel)
+            self.assertEqual(reply["related"][0]["duration"], 1066)
+            self.assertTrue(reply["related"][0]["publishedAt"].endswith("Z"))
+            self.assertEqual(reply["related"][1]["portrait"], "oar1")
+            self.assertNotIn("must-not-leak", json.dumps(reply["related"]))
+            self.assertNotIn("://", json.dumps(reply["related"]))
+            for change in (dict(availability="unlisted"), dict(availability="private"), dict(is_live=True),
+                           dict(is_made_for_kids=True), dict(age_limit=18), dict(formats=[]),
+                           dict(formats=[dict(source, has_drm=True), source])):
+                with patch.dict(raw, change):
+                    self.assertNotIn("related", extractor.watch_stream({"id": current}, ydl_factory=Sources))
+            with patch.dict(initial, currentVideoEndpoint={"watchEndpoint": {"videoId": movie}}):
+                self.assertNotIn("related", extractor.watch_stream({"id": current}, ydl_factory=Sources))
+            rows[:] = [{"lockupViewModel": lockup(f"listed{index:05d}")} for index in range(30)]
+            rows.append({"reelShelfRenderer": {"items": [clip]}})
+            limited = extractor.watch_stream({"id": current, "fullCatalog": True}, ydl_factory=Sources)
+            self.assertEqual(len(limited["related"]), 24)
+            self.assertEqual(len({row["id"] for row in limited["related"]}), 24)
+            self.assertEqual(limited["related"][-1]["id"], short)
+
+    def test_watch_next_compact_labels_and_avatar_byline(self) -> None:
+        movie = "MnOpQr456_-"
+        channel = "UC" + "A" * 22
+        parts = [
+            {"text": {"content": "The creator"}},
+            {"text": {"content": "2.4M"}, "accessibilityLabel": "2.4 million views"},
+            {"text": {"content": "1y ago"}, "accessibilityLabel": "1 year ago"},
+        ]
+        card = {
+            "contentType": "LOCKUP_CONTENT_TYPE_VIDEO", "contentId": movie,
+            "rendererContext": {"commandContext": {"onTap": {"innertubeCommand": {
+                "watchEndpoint": {"videoId": movie}}}}},
+            "metadata": {"lockupMetadataViewModel": {
+                "image": {"decoratedAvatarViewModel": {
+                    "rendererContext": {"commandContext": {"onTap": {"innertubeCommand": {
+                        "browseEndpoint": {"browseId": channel}}}}},
+                    "avatar": {"avatarViewModel": {"image": {"sources": [
+                        {"url": "https://yt3.ggpht.com/CreatorAvatar=s88"}]}}}}},
+                "title": {"content": "Example"},
+                "metadata": {"contentMetadataViewModel": {"metadataRows": [{"metadataParts": parts}]}}
+            }},
+        }
+
+        def read():
+            return extractor._watch_related_video("lockupViewModel", card, "AbCdEf123_-")
+
+        row = read()
+        self.assertEqual((row["channelID"], row["creator"], row["avatarID"]),
+                         (channel, "The creator", "CreatorAvatar"))
+        self.assertEqual(row["views"], 2_400_000)
+        self.assertTrue(row["publishedAt"].endswith("Z"))
+        with patch("yt_dlp.extractor.youtube.YoutubeIE.extract_relative_time", None):
+            no_time = read()
+        self.assertNotIn("publishedAt", no_time)
+        self.assertEqual(no_time["id"], movie)
+        parts.pop(0)
+        self.assertIsNone(read()["creator"])
+        parts[0]["accessibilityLabel"] = "2.4 million subscribers"
+        self.assertNotIn("views", read())
+
+    def test_watch_related_respects_its_budget_and_the_stream_envelope(self) -> None:
+        related = [{"title": "x" * (24 * 1024)} for _ in range(4)]
+        result = {"sources": []}
+        extractor._watch_fit_related(result, related)
+        self.assertEqual(len(result["related"]), 2)
+        self.assertLessEqual(len(json.dumps(result["related"]).encode()), 72 * 1024)
+        result = {"sources": [], "summary": {"description": "x" * (325 * 1024)}}
+        extractor._watch_fit_related(result, related)
+        self.assertEqual(len(result["related"]), 1)
+        self.assertLessEqual(len(illucet_bridge._envelope("watch_stream", result).encode()), 352 * 1024)
+
+    def test_watch_counts_from_current_page_are_early_numeric_and_scoped(self) -> None:
+        from yt_dlp.extractor.youtube import YoutubeIE
+        current = "AbCdEf123_-"
+        likes = {"buttonViewModel": {"accessibilityText": "1,234 likes"}}
+        for key in ("defaultButtonViewModel", "toggleButtonViewModel", "toggleButtonViewModel",
+                    "likeButtonViewModel", "likeButtonViewModel", "segmentedLikeDislikeButtonViewModel"):
+            likes = {key: likes}
+        header = {"commentCount": {"simpleText": "No comments"}}
+        rows = [{"videoPrimaryInfoRenderer": {"videoActions": {"menuRenderer": {"topLevelButtons": [likes]}}}},
+                {"itemSectionRenderer": {"contents": [{"commentsEntryPointHeaderRenderer": header}]}}]
+        page = {"currentVideoEndpoint": {"watchEndpoint": {"videoId": current}},
+                "contents": {"twoColumnWatchNextResults": {"results": {"results": {"contents": rows}}}}}
+        events = []
+        def receive(kind, **payload):
+            events.append((kind, payload))
+        read = YoutubeIE()._get_count
+        extractor._watch_early_counts(page, "wrongID1234", receive, read)
+        extractor._watch_early_counts({}, current, receive, read)
+        self.assertEqual(events, [])
+        extractor._watch_early_counts(page, current, receive, read)
+        self.assertEqual(events, [("watch_counts", dict(id=current, likes=1234, comments=0))])
+        rows.clear()
+        extractor._watch_early_counts(page, current, receive, read)
+        self.assertEqual(len(events), 1)
+        page["engagementPanels"] = [{"engagementPanelSectionListRenderer": {
+            "panelIdentifier": "comment-item-section", "header": {
+                "engagementPanelTitleHeaderRenderer": {"contextualInfo": {"simpleText": "214"}}}}}]
+        extractor._watch_early_counts(page, current, receive, read)
+        self.assertEqual(events[-1], ("watch_counts", dict(id=current, likes=None, comments=214)))
+
+    def test_watch_video_client_only_registers_the_scoped_video_reader(self) -> None:
+        with patch.object(extractor.YoutubeDL, "add_default_info_extractors", side_effect=AssertionError("unused sites")):
+            with extractor._watch_video_client(extractor._options(extractor._SafeLogger())) as ydl:
+                extractor._watch_artwork(ydl, search=False, reply_links={})
+                self.assertEqual(list(ydl._ies), ["Youtube"])
+                reader = ydl.get_info_extractor("Youtube")
+                self.assertTrue(reader.suitable("https://www.youtube.com/watch?v=AbCdEf123_-"))
+                self.assertFalse(reader.suitable("https://example.org/watch?v=AbCdEf123_-"))
+                self.assertFalse(ydl.params["nocheckcertificate"])
+                self.assertTrue(ydl.params["skip_download"])
 
     def test_watch_playback_returns_safe_metadata_and_reuses_only_matching_discussion(self) -> None:
         video_id = "AbCdEf123_-"
@@ -1667,12 +2197,15 @@ class YTDLPExtractorTests(unittest.TestCase):
                             formats=[dict(protocol="https", height=360, ext="mp4", vcodec="avc1", acodec="mp4a",
                                           url="https://cdn.googlevideo.com/movie")])
 
-        def capture(ydl, *, search, discussion):
+        def capture(ydl, *, search, discussion, related, emit_event, caption_hints):
+            caption_hints.add(video_id)
             discussion.append({"itemSectionRenderer": {"sectionIdentifier": "comment-item-section"}})
             return {}
 
         with patch.object(extractor, "_watch_artwork", capture):
             start = extractor.watch_stream({"id": video_id}, ydl_factory=Sources)
+        self.assertEqual(start["sources"][0]["captionHint"], {"id": video_id, "catalog": "quick"})
+        self.assertNotIn("timedtext", json.dumps(start))
         summary = start["summary"]
         self.assertEqual((summary["likes"], summary["commentCount"]), (21, 135))
         self.assertFalse(summary["commentsAvailable"])
@@ -1680,21 +2213,133 @@ class YTDLPExtractorTests(unittest.TestCase):
         self.assertNotIn("googlevideo", json.dumps(summary))
         self.assertFalse(Sources.last_options["getcomments"])
         self.assertEqual(Sources.last_options["extractor_args"]["youtube"]["player_client"], ["visionos"])
-        pending = extractor._watch_discussion
-        with patch("yt_dlp.extractor.youtube.YoutubeIE") as youtube:
-            read = youtube.return_value.extract_comments
+        pending = extractor._watch_discussion[video_id]
+        other = "MnOpQr456_-"
+        with patch.object(extractor, "_watch_artwork", capture):
+            cached = Sources.extract_info
+            def another(instance, url, *, download):
+                return dict(cached(instance, url, download=download), id=other)
+            with patch.object(Sources, "extract_info", another):
+                other_start = extractor.watch_stream({"id": other}, ydl_factory=Sources)
+                self.assertNotIn("captionHint", other_start["sources"][0])
+        self.assertIn(other, extractor._watch_discussion)
+        self.assertIn(video_id, extractor._watch_discussion)
+        from yt_dlp.extractor.youtube import YoutubeIE
+        with (patch.object(YoutubeIE, "__init__", return_value=None),
+              patch.object(YoutubeIE, "initialize"),
+              patch.object(YoutubeIE, "extract_comments") as read):
             read.return_value.return_value = {"comments": [dict(id="one", parent="root", text="Hello")]}
             result = extractor.watch_details({"id": video_id}, ydl_factory=Sources)
             self.assertEqual(result["comments"][0]["text"], "Hello")
             self.assertEqual(result["commentCount"], 135)
-            self.assertIsNone(extractor._watch_discussion)
+            self.assertNotIn(video_id, extractor._watch_discussion)
+            self.assertIn(other, extractor._watch_discussion)
             read.assert_called_once()
             for marker, requested in [(pending[0], "MnOpQr456_-"), (0, video_id)]:
-                extractor._watch_discussion = (marker, summary, pending[2])
+                extractor._watch_discussion = {video_id: (marker, summary, pending[2])}
                 with patch.object(Sources, "extract_info", side_effect=RuntimeError("new page required")):
                     with self.assertRaisesRegex(RuntimeError, "new page required"):
                         extractor.watch_details({"id": requested}, ydl_factory=Sources)
             read.assert_called_once()
+
+            # A prediction only consumes the matching, recent stream context.
+            # Never fall back to a full video extraction in the background.
+            prediction = {"id": video_id, "prefetch": True}
+            with patch.object(Sources, "extract_info", side_effect=AssertionError("no new page")):
+                for extra in ({"expanded": True}, {"sort": "new"}, {"topCount": 10, "replyCount": 1}, {"prefetch": 1}, {}):
+                    with self.assertRaises(extractor.SafeExtractionFailure):
+                        extractor.watch_details(prediction | extra, ydl_factory=Sources)
+                extractor._watch_discussion[video_id] = pending
+                self.assertEqual(extractor.watch_details(prediction, ydl_factory=Sources)["comments"][0]["text"], "Hello")
+                self.assertLessEqual(Sources.last_options["socket_timeout"], 2)
+                for options in ({"firstPage": True}, {"firstPage": True, "sort": "new"}, {"expanded": True},
+                                {"topCount": 35, "replyCount": 5}):
+                    page = extractor.watch_details({"id": video_id, **options}, ydl_factory=Sources)
+                    self.assertEqual(page["comments"][0]["text"], "Hello")
+                    self.assertIs(extractor._watch_discussion[video_id], pending)
+                read.return_value.return_value = {"comments": []}
+                self.assertFalse(extractor.watch_details(prediction, ydl_factory=Sources)["commentsAvailable"])
+
+    def test_watch_top_page_uses_one_real_continuation_only_after_playback(self) -> None:
+        from yt_dlp.extractor.youtube import YoutubeIE
+        video_id, other = "AbCdEf123_-", "MnOpQr456_-"
+        context = [{"itemSectionRenderer": {"sectionIdentifier": "comment-item-section",
+                    "continuations": [{"nextContinuationData": {"continuation": "root"}}]}}]
+        pending = (extractor.time.monotonic() + 120, {"video": {"id": video_id}}, context)
+
+        def endpoint(token):
+            return {"continuationCommand": {"token": token}}
+
+        def page(items):
+            return {"onResponseReceivedEndpoints": [{"appendContinuationItemsAction": {"continuationItems": items}}]}
+
+        def batch(numbers, next_token):
+            return page([{"commentRenderer": {"commentId": "row" + str(index),
+                                              "contentText": {"simpleText": "Example " + str(index)}}}
+                         for index in numbers] + [{"continuationItemRenderer": {"continuationEndpoint": endpoint(next_token)}}])
+
+        header = page([{"commentsHeaderRenderer": {"sortMenu": {"sortFilterSubMenuRenderer": {
+            "subMenuItems": [{"serviceEndpoint": endpoint("firstBatch")}]}}}}])
+        with (patch.object(extractor, "_watch_discussion", {video_id: pending}),
+              patch.object(extractor, "_watch_top_links", extractor.OrderedDict()),
+              patch.object(YoutubeIE, "initialize"),
+              patch.object(YoutubeIE, "_extract_response",
+                           side_effect=[header, batch(range(20), "secondBatch"), batch(range(20, 40), "thirdBatch")]) as request,
+              patch.object(extractor.YoutubeDL, "urlopen", side_effect=AssertionError("unexpected network")),
+              patch.object(extractor.YoutubeDL, "extract_info", side_effect=AssertionError("duplicate page extraction"))):
+            first = extractor.watch_details({"id": video_id, "prefetch": True})
+            self.assertEqual([row["id"] for row in first["comments"]], ["row" + str(i) for i in range(20)])
+            self.assertTrue(first["hasMoreTop"])
+            self.assertNotIn("secondBatch", json.dumps(first))
+            self.assertEqual(request.call_count, 2)
+            follow = {"id": video_id, "afterTop": "row19"}
+            for change in ({"id": other}, {"afterTop": "row0"}, {"afterTop": {}}, {"token": "secondBatch"},
+                           {"prefetch": True}, {"replyTo": "row19"}, {"sort": "new"}, {"expanded": True}):
+                with self.assertRaises(extractor.SafeExtractionFailure):
+                    extractor.watch_details(follow | change)
+            tail = extractor.watch_details(follow)
+            self.assertEqual([row["id"] for row in tail["comments"]], ["row" + str(i) for i in range(20, 32)])
+            self.assertNotIn("Batch", json.dumps(tail))
+            self.assertEqual([call.kwargs["query"]["continuation"] for call in request.call_args_list],
+                             ["root", "firstBatch", "secondBatch"])
+            with patch.object(extractor.time, "monotonic", return_value=pending[0] + 30):
+                with self.assertRaises(extractor.SafeExtractionFailure):
+                    extractor.watch_details(follow)
+
+    def test_watch_first_page_defers_network_replies_and_binds_them_to_one_video(self) -> None:
+        from yt_dlp.extractor.youtube import YoutubeIE
+        video_id, other, parent = "AbCdEf123_-", "MnOpQr456_-", "publicParent"
+        token = "examplePublicContinuation"
+        links = {}
+        reader = extractor._watch_reader(YoutubeIE, links)()
+        root = {"continuations": [{"nextContinuationData": {"continuation": token}}]}
+        with patch.object(YoutubeIE, "_extract_response", side_effect=AssertionError("reply fetched too early")):
+            self.assertEqual(list(reader._comment_entries(root, {}, video_id, parent, depth=2)), [])
+        self.assertEqual(reader.ie_key(), YoutubeIE.ie_key())
+        self.assertEqual(links, {(video_id, parent): token})
+        summary = {"video": {"id": video_id}}
+        with patch.object(extractor, "_watch_reply_links", extractor.OrderedDict()):
+            page = extractor._watch_thread_page(summary, [{"id": parent, "text": "First"}], 16, links)
+            self.assertTrue(page["comments"][0]["hasReplies"])
+            self.assertNotIn(token, json.dumps(page))
+            request = {"id": video_id, "replyTo": parent}
+            for extra in ({"id": other}, {"replyTo": "another"}, {"replyTo": {}},
+                          {"token": token}, {"prefetch": True}, {"sort": "new"}, {"firstPage": True}):
+                with self.assertRaises(extractor.SafeExtractionFailure):
+                    extractor.watch_details(request | extra, ydl_factory=_FakePlaylistYoutubeDL)
+            rows = [{"id": "one", "parent": parent, "text": "Hello"},
+                    {"id": "two", "parent": "other", "text": "Wrong"},
+                    {"id": "three", "parent": "root", "text": "Unrelated"}]
+            with (patch.object(YoutubeIE, "__init__", return_value=None),
+                  patch.object(YoutubeIE, "initialize"),
+                  patch.object(YoutubeIE, "_comment_entries", return_value=iter(rows)) as read):
+                result = extractor.watch_details(request, ydl_factory=_FakePlaylistYoutubeDL)
+                read.assert_called_once_with(root, {}, video_id, parent=parent, depth=2)
+                self.assertEqual([row["id"] for row in result["comments"]], ["one"])
+                self.assertNotIn(token, json.dumps(result))
+            extractor._watch_reply_links[(video_id, parent)] = (0, token)
+            with self.assertRaises(extractor.SafeExtractionFailure):
+                extractor.watch_details(request, ydl_factory=_FakePlaylistYoutubeDL)
 
     def test_watch_discussion_preserves_reported_totals_and_binds_replies_to_video(self) -> None:
         class Discussion(_FakePlaylistYoutubeDL):
@@ -1730,11 +2375,14 @@ class YTDLPExtractorTests(unittest.TestCase):
         self.assertEqual(Discussion.last_options["extractor_args"]["youtube"]["comment_sort"], ["new"])
         extractor.watch_details(request | {"topCount": 25, "replyCount": 3}, ydl_factory=Discussion)
         self.assertEqual(Discussion.last_options["extractor_args"]["youtube"]["max_comments"], ["100", "25", "75", "3", "2"])
+        extractor.watch_details(request | {"topCount": 35, "replyCount": 5}, ydl_factory=Discussion)
+        self.assertEqual(Discussion.last_options["extractor_args"]["youtube"]["max_comments"], ["210", "35", "175", "5", "2"])
         empty = extractor.watch_details(request | {"topCount": 0, "replyCount": 0}, ydl_factory=Discussion)
         self.assertFalse(Discussion.last_options["getcomments"])
         self.assertEqual(empty["comments"], [])
         for invalid in ({"id": "bad"}, {"account_cookies": []}, {"sort": "private"}, {"expanded": 1},
                         {"topCount": 10}, {"topCount": 101, "replyCount": 3}, {"topCount": 25, "replyCount": True},
+                        {"topCount": 35, "replyCount": 6}, {"topCount": 35.0, "replyCount": 5},
                         {"sort": "new", "topCount": 25, "replyCount": 3}):
             with self.assertRaises(extractor.SafeExtractionFailure):
                 extractor.watch_details(request | invalid, ydl_factory=Discussion)

@@ -31,6 +31,49 @@ class FakeYDL:
 
 
 class MultiSiteTests(unittest.TestCase):
+    def test_playback_refusal_is_local_unless_service_challenges_the_connection(self):
+        for status, message, code in [
+            (401, "Unauthorized", "stream_refused"), (403, "Forbidden", "stream_refused"),
+            (412, "Precondition failed", "stream_refused"), (451, "Unavailable", "stream_refused"),
+            (429, "Request refused", "service_challenge"), (403, "Captcha", "verification_required"),
+            (429, "Captcha", "service_challenge"),
+        ]:
+            with self.subTest(status=status, message=message):
+                cause = HTTPError("https://cdn.example/file?token=secret", status, message, {}, None)
+                error = media.core.DownloadError("Request failed", (type(cause), cause, None))
+                with patch.object(media.core, "watch_stream", side_effect=error):
+                    result = json.loads(illucet_bridge.handle_request(json.dumps(
+                        {"action": "watch_stream", "id": "sampleFilm1"})))
+                cause.close()
+                self.assertEqual(result["error"]["code"], code)
+                self.assertFalse(result["error"]["retryable"])
+                self.assertNotIn("secret", str(result))
+        for status, code in [(403, "stream_refused"), (429, "service_challenge")]:
+            failure = media.core.classify_extraction_error(RuntimeError(f"HTTP Error {status}"), playback=True)
+            self.assertEqual(failure.code, code)
+
+    def test_watch_verification_is_distinct_from_throttling(self):
+        error = RuntimeError("Sign in to confirm you’re not a bot. token=secret")
+        failure = media.core.classify_extraction_error(error, playback=True)
+        self.assertEqual(failure.code, "verification_required")
+        self.assertFalse(failure.retryable)
+        self.assertNotIn("secret", failure.message)
+        self.assertEqual(media.core.classify_extraction_error(error).code, "service_challenge")
+
+    def test_watch_transport_failures_are_retryable_but_cannot_mask_a_denial(self):
+        for cause in [ConnectionResetError("secret"), TimeoutError(), RuntimeError("HTTP Error 503"),
+                      OSError("Remote end closed connection without response")]:
+            error = media.core.DownloadError("Request failed", (type(cause), cause, None))
+            result = media.core.classify_extraction_error(error, playback=True)
+            self.assertEqual(result.code, "network_failure")
+            self.assertTrue(result.retryable)
+            self.assertNotIn("secret", result.message)
+        for status, code in [(403, "stream_refused"), (429, "service_challenge")]:
+            error = RuntimeError(f"HTTP Error {status}: timed out waiting for connection")
+            result = media.core.classify_extraction_error(error, playback=True)
+            self.assertEqual(result.code, code)
+            self.assertFalse(result.retryable)
+
     def test_wrapped_http_failures_are_typed_without_exposing_request_secrets(self):
         for status, code in [(401,"service_challenge"),(403,"service_challenge"),(404,"post_unavailable"),(429,"service_challenge"),(503,"network_failure")]:
             cause = HTTPError("https://cdn.example/file?token=secret",status,"Refused",{},None)

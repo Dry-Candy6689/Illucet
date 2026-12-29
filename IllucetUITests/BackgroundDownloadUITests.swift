@@ -46,11 +46,7 @@ final class BackgroundDownloadUITests: XCTestCase {
         func jobs() throws -> [[String: Any]] { try state()["jobs"] as? [[String: Any]] ?? [] }
         let originalIDs = Set(try jobs().compactMap { $0["id"] as? String })
         let app = XCUIApplication()
-        app.launchArguments = ["--pip-fast-text"]
         app.launch()
-        if app.buttons["pip.skip"].waitForExistence(timeout: 3) {
-            app.buttons["pip.skip"].tap()
-        }
         selectWorkspaceTab("Download", in: app)
         if app.buttons["download.clear"].exists { app.buttons["download.clear"].tap() }
         let input = app.descendants(matching: .any)["download.urlField"].firstMatch

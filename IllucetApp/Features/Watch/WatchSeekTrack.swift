@@ -40,6 +40,7 @@ struct WatchSeekTrack: View {
     let style: WatchSeekStyle
     let position: Double
     let duration: Double
+    var bufferedUntil: Double = 0
     var compact = false
     var dragging = false
     var chapterStarts: [Double] = []
@@ -62,6 +63,10 @@ struct WatchSeekTrack: View {
                 // the dot or the tallest category marker.
                 Rectangle().fill(Color(white: 0.62).opacity(compact ? 0.82 : 0.38))
                     .frame(width: width, height: thickness)
+                if bufferedUntil.isFinite, bufferedUntil > position {
+                    Rectangle().fill(.white.opacity(0.53))
+                        .frame(width: width * min(1, bufferedUntil / length), height: thickness)
+                }
                 Rectangle().fill(style.color.watchColor).frame(width: x, height: thickness)
                 if style.chapters {
                     ForEach(chapterStarts, id: \.self) { start in

@@ -34,16 +34,7 @@ struct CookieImportView: View {
                 cookies = []
                 failure = nil
                 do {
-                    let url = try result.get()
-                    let access = url.startAccessingSecurityScopedResource()
-                    defer { if access { url.stopAccessingSecurityScopedResource() } }
-                    let values = try url.resourceValues(forKeys: [.fileSizeKey, .isRegularFileKey])
-                    guard values.isRegularFile == true, let size = values.fileSize,
-                          size <= CookieFileImport.maximumBytes else { throw AccountError.invalidSession }
-                    // Bounded read also protects against a file growing after the size check.
-                    let handle = try FileHandle(forReadingFrom: url)
-                    defer { try? handle.close() }
-                    cookies = try CookieFileImport.parse(handle.read(upToCount: CookieFileImport.maximumBytes + 1) ?? Data(), site: site)
+                    cookies = try CookieFileImport.read(result.get(), site: site)
                 } catch { failure = "This file does not contain a valid, current \(site.name) session in Netscape format." }
             }
             .onDisappear { cookies = [] }

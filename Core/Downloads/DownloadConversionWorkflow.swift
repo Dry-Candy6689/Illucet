@@ -90,51 +90,29 @@ final class DownloadConversionWorkflow: @unchecked Sendable {
             )
             return try conversionResult(job: job, result: result)
 
-        case .extractOriginalAudio:
+        case .extractOriginalAudio, .transcodeAudio:
             guard let input = audioOnly?.fileURL ?? combined?.fileURL else {
                 throw IllucetError.noCompatibleFormat
             }
-            job = try await context.update(
-                job,
-                state: .running,
-                stage: .merging
-            )
-            let result = try await process(
+            let copy = plan.strategy == .extractOriginalAudio
+            let stage: DownloadStage = copy ? .merging : .converting
+            job = try await context.update(job, state: .running, stage: stage)
+            let audio = try await process(
                 builder.request(
                     operationID: activeJobID,
-                    operation: .extractAudio(inputURL: input),
-                    destination: outputURL
-                ),
-                expectedStage: .merging,
-                context: context
-            )
-            return try conversionResult(job: job, result: result)
-
-        case .transcodeAudio:
-            guard let input = audioOnly?.fileURL ?? combined?.fileURL else {
-                throw IllucetError.noCompatibleFormat
-            }
-            job = try await context.update(
-                job,
-                state: .running,
-                stage: .converting
-            )
-            let transcode = try await process(
-                builder.request(
-                    operationID: activeJobID,
-                    operation: .transcodeAudio(inputURL: input),
+                    operation: copy ? .extractAudio(inputURL: input) : .transcodeAudio(inputURL: input),
                     destination: outputURL,
-                    role: plan.requireArtwork ? .audioStage : .final,
+                    role: !copy && plan.requireArtwork ? .audioStage : .final,
                     requireArtwork: false
                 ),
-                expectedStage: .converting,
+                expectedStage: stage,
                 context: context
             )
             return try await attachArtworkIfNeeded(
                 job: job,
                 builder: builder,
                 mediaURL: outputURL,
-                existingResult: transcode,
+                existingResult: audio,
                 artworkURL: artworkURL,
                 temporaryRoot: temporaryRoot,
                 context: context

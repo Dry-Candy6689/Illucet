@@ -15,7 +15,6 @@ struct AppearanceSettingsView: View {
     @EnvironmentObject private var model: IllucetAppModel
 
     var body: some View {
-        ScrollViewReader { pipScroll in
         Form {
             Section("Preview") {
                 VStack(spacing: model.settings.cardDensity == .compact ? 8 : 12) {
@@ -85,8 +84,6 @@ struct AppearanceSettingsView: View {
                     set: { model.settings.oledDarkBackground = $0 }))
                     .accessibilityIdentifier("appearance.oled")
                 }
-                .pipAnchor(.colors)
-                .id(PipAnchor.colors)
             }
             Section("App icon") { AppIconPicker() }
             Section("Navigation") {
@@ -98,18 +95,7 @@ struct AppearanceSettingsView: View {
         }
         .settingsFormBackground()
         .navigationTitle("Interface")
-        .navigationBarBackButtonHidden(model.pipGuideStep != nil)
         .navigationBarTitleDisplayMode(.inline)
-        .onChange(of: model.pipGuideStep, initial: true) { _, step in
-            guard step == .colors else { return }
-            Task { @MainActor in
-                await Task.yield()
-                withAnimation(systemReduceMotion ? nil : .easeInOut(duration: 0.25)) {
-                    pipScroll.scrollTo(PipAnchor.colors, anchor: .bottom)
-                }
-            }
-        }
-        }
     }
 }
 
@@ -183,7 +169,6 @@ struct NotificationSettingsView: View {
                     )
                 }
                 .accessibilityIdentifier("notifications.request")
-                .pipAnchor(.notifications)
                 Button {
                     if let URL = URL(
                         string: UIApplication.openSettingsURLString
@@ -235,7 +220,6 @@ struct NotificationSettingsView: View {
         }
         .settingsFormBackground()
         .navigationTitle("Notifications")
-        .navigationBarBackButtonHidden(model.pipGuideStep != nil)
         .navigationBarTitleDisplayMode(.inline)
     }
 }

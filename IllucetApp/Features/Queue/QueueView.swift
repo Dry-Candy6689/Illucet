@@ -100,7 +100,7 @@ struct QueueView: View {
                     ToolbarItem(placement: .topBarTrailing) {
                         Menu {
                             Button { exportingFailedLinks = true } label: { Label("Export failed links", systemImage: "doc.text") }
-                                .disabled(FailedLinkExport(jobs:model.jobs,batches:model.batches).text.isEmpty)
+                                .disabled(FailedLinkExport(jobs:model.regularJobs,batches:model.batches).text.isEmpty)
                             Picker("Sort queue", selection: $displayOrder) {
                                 ForEach(QueueDisplayOrder.allCases) { order in
                                     brandedText(order.rawValue).tag(order)
@@ -120,13 +120,13 @@ struct QueueView: View {
                             } label: {
                                 Label("Pause all", systemImage: "pause.circle")
                             }
-                            .disabled(!model.jobs.contains(where: \.canPause) && !model.batches.contains { !$0.state.isTerminal && $0.admissionPaused != true })
+                            .disabled(!model.regularJobs.contains(where: \.canPause) && !model.batches.contains { !$0.state.isTerminal && $0.admissionPaused != true })
                             Button {
                                 model.resumeAll()
                             } label: {
                                 Label("Resume all", systemImage: "play.circle")
                             }
-                            .disabled(!model.jobs.contains { $0.state == .paused } && !model.batches.contains { $0.admissionPaused == true || $0.state == .paused })
+                            .disabled(!model.regularJobs.contains { $0.state == .paused } && !model.batches.contains { $0.admissionPaused == true || $0.state == .paused })
                             Button {
                                 model.clearCompletedJobs()
                             } label: {
@@ -159,23 +159,23 @@ struct QueueView: View {
                 }
                 Button("Keep downloading", role: .cancel) {}
             }
-            .fileExporter(isPresented: $exportingFailedLinks, document: FailedLinkExport(jobs:model.jobs,batches:model.batches), contentType: .plainText, defaultFilename: "Illucet failed links") { result in
+            .fileExporter(isPresented: $exportingFailedLinks, document: FailedLinkExport(jobs:model.regularJobs,batches:model.batches), contentType: .plainText, defaultFilename: "Illucet failed links") { result in
                 if case .failure = result { model.alert = AppAlert(title: "Couldn’t export links", message: "Try saving the link list again.") }
             }
         }
     }
 
     private var unbatchedJobs: [DownloadJob] {
-        model.orderedJobs.filter { $0.batchMembership == nil }
+        model.orderedJobs.filter { !$0.isFlowDownload && $0.batchMembership == nil }
     }
 
     private var displayedEntries: [QueueDisplayEntry] {
-        BatchQueueOrdering.activeFirstEntries(jobs: model.jobs, batches: model.batches,
+        BatchQueueOrdering.activeFirstEntries(jobs: model.regularJobs, batches: model.batches,
             packaging: model.packagingBatchIDs, newestFirst: displayOrder == .newestFirst)
     }
 
     private func jobs(in batch: DownloadBatch) -> [DownloadJob] {
-        model.jobs.filter {
+        model.regularJobs.filter {
             $0.batchMembership?.batchID == batch.id
         }
     }
@@ -456,7 +456,7 @@ struct JobDetailView: View {
     let job: DownloadJob
 
     private var current: DownloadJob {
-        model.jobs.first(where: { $0.id == job.id }) ?? job
+        model.regularJobs.first(where: { $0.id == job.id }) ?? job
     }
 
     var body: some View {

@@ -2,22 +2,20 @@ import SwiftUI
 import UIKit
 
 struct SettingsView: View {
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.illucetPalette) private var theme
     @EnvironmentObject private var model: IllucetAppModel
-    @State private var uploadAccount = false
 
     var body: some View {
         NavigationStack(path: $model.settingsNavigationPath) {
             ZStack {
                 IllucetBackground()
-                ScrollViewReader { pipScroll in
+                ScrollViewReader { scroll in
                 List {
                     Section("Connections") {
                         NavigationLink(value: SettingsDestination.accounts) { settingsRow("Download accounts", "Website sign-ins and saved sessions", "person.crop.circle.fill", .blue) }
                             .accessibilityIdentifier("settings.accounts")
-                        Button { uploadAccount = true } label: {
-                            settingsRow("YouTube Upload", "Channel for sharing videos", "arrow.up.circle.fill", theme.foregroundAccent, opensSheet: true)
+                        Button { model.presentsUpload = true } label: {
+                            settingsRow("YouTube Upload", "Upload a video or manage transfers", "arrow.up.circle.fill", theme.foregroundAccent, opensSheet: true)
                         }.foregroundStyle(.primary).accessibilityIdentifier("settings.upload")
                     }
                     .id("settings.root.top")
@@ -58,8 +56,6 @@ struct SettingsView: View {
                                         "doc.on.clipboard.fill", .blue)
                         }.accessibilityIdentifier("settings.opening")
                         NavigationLink(value: SettingsDestination.homeQuickStart) { settingsRow("Home Quick Start", "", "bolt.fill", IllucetTheme.warning) }
-                            .id(PipAnchor.homeQuickStartRow)
-                            .pipAnchor(.homeQuickStartRow)
                         NavigationLink(value: SettingsDestination.links) { settingsRow("Sharing & Shortcuts", "", "square.and.arrow.up.fill", .blue) }
                             .accessibilityIdentifier("settings.sharing")
                     }
@@ -73,14 +69,6 @@ struct SettingsView: View {
                                 .purple
                             )
                         }
-                        .id(PipAnchor.appearanceRow)
-                        .pipAnchor(.appearanceRow)
-                        NavigationLink(value: SettingsDestination.pip) {
-                            settingsRow("PiP", "", "pawprint.fill", .purple)
-                        }
-                        .accessibilityIdentifier("settings.pip")
-                        .id(PipAnchor.pipRow)
-                        .pipAnchor(.pipRow)
                         NavigationLink(value: SettingsDestination.notifications) {
                             settingsRow(
                                 "Notifications & Live Activities",
@@ -89,8 +77,7 @@ struct SettingsView: View {
                                 .orange
                             )
                         }
-                        .id(PipAnchor.notificationsRow)
-                        .pipAnchor(.notificationsRow)
+                        .accessibilityIdentifier("settings.notifications")
                     }
 
                     Section("Files & components") {
@@ -130,20 +117,10 @@ struct SettingsView: View {
                 .listStyle(.insetGrouped)
                 .scrollContentBackground(.hidden)
                 .illucetContentWidth()
-                .tabRootScroll(.settings, model: model) { pipScroll.scrollTo("settings.root.top", anchor: .top) }
-                .task(id: model.pipNavigationAnchor) {
-                    guard let anchor = model.pipNavigationAnchor, anchor.isSettingsRow else { return }
-                    await Task.yield()
-                    guard !Task.isCancelled, model.selectedTab == .settings,
-                          model.settingsNavigationPath.isEmpty else { return }
-                    withAnimation(reduceMotion ? nil : .easeInOut(duration: 0.25)) {
-                        pipScroll.scrollTo(anchor, anchor: .center)
-                    }
-                }
+                .tabRootScroll(.settings, model: model) { scroll.scrollTo("settings.root.top", anchor: .top) }
                 }
             }
             .navigationTitle("Settings")
-            .sheet(isPresented: $uploadAccount) { UploadConnectionView(uploads: model.uploads) }
             .navigationDestination(for: SettingsDestination.self) { destination in
                 switch destination {
                 case .engines: EngineSettingsView()
@@ -155,7 +132,6 @@ struct SettingsView: View {
                 case .clipboard: ClipboardSettingsView()
                 case .homeQuickStart: HomeQuickStartSettingsView()
                 case .appearance: AppearanceSettingsView()
-                case .pip: PipSettingsView()
                 case .notifications: NotificationSettingsView()
                 case .storage: StorageSettingsView()
                 case .updates: ExtractorUpdateView()
@@ -216,7 +192,7 @@ struct SettingsView: View {
 enum SettingsDestination: Hashable {
     case engines
     case accounts, downloads, conversion, sponsorBlock, links, clipboard, homeQuickStart
-    case appearance, pip, notifications, storage, updates, licenses, preferences
+    case appearance, notifications, storage, updates, licenses, preferences
 }
 
 extension IllucetAppModel {

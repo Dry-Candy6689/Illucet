@@ -4,7 +4,7 @@ extension DownloadConfigurationView {
     var thumbnailOptions: some View {
         VStack(alignment: .leading, spacing: 14) {
             IllucetSectionHeader(
-                title: "Thumbnail & artwork",
+                title: model.configuration.mode == .audioOnly && !isThumbnailOnly ? "Audio cover art" : "Thumbnail & artwork",
                 subtitle: isThumbnailOnly
                     ? "Only the selected image will be downloaded"
                     : nil,
@@ -14,7 +14,8 @@ extension DownloadConfigurationView {
                 Picker("Save thumbnail", selection: thumbnailBehaviorBinding) {
                     ForEach(thumbnailChoices) { behavior in
                         Text(behavior.displayName).tag(behavior)
-                            .disabled(behavior == .includeVideoThumbnail && !supportsVideoThumbnail)
+                            .disabled((behavior == .includeVideoThumbnail && !supportsVideoThumbnail)
+                                || (metadata.thumbnails.isEmpty && behavior != .none))
                     }
                 }
             } label: {
@@ -42,9 +43,12 @@ extension DownloadConfigurationView {
             } else if model.configuration.mode != .audioOnly && !supportsVideoThumbnail && !isThumbnailOnly {
                 Text("Video covers require MP4.").font(.caption).foregroundStyle(.secondary)
             }
-            if model.configuration.thumbnailBehavior != .none && model.configuration.thumbnailBehavior != .includeVideoThumbnail {
+            if model.configuration.mode == .audioOnly && !isThumbnailOnly {
+                audioCoverOptions
+            }
+            if model.configuration.thumbnailBehavior.downloadsSeparately {
                 LabeledMenuPicker(
-                    "Image format",
+                    model.configuration.thumbnailBehavior == .separateAndEmbed ? "Separate image format" : "Image format",
                     selection: $model.configuration.thumbnailFormat
                 ) {
                     ForEach(ThumbnailService.supportedOutputFormats) { format in
@@ -56,17 +60,59 @@ extension DownloadConfigurationView {
                         "Crop output to square",
                         isOn: $model.configuration.cropArtworkSquare
                     )
-                } else if model.configuration.mode == .audioOnly,
-                          model.configuration.thumbnailBehavior.embeds {
-                    Toggle(
-                        "Crop square for audio artwork",
-                        isOn: $model.configuration.cropArtworkSquare
-                    )
                 }
-
             }
         }
         .illucetCard()
+    }
+
+    @ViewBuilder
+    private var audioCoverOptions: some View {
+        let behavior = model.configuration.thumbnailBehavior
+        if metadata.thumbnails.isEmpty {
+            if behavior == .none {
+                Text("This source has no thumbnail.").font(.caption).foregroundStyle(.secondary)
+            } else {
+                Text("This source has no thumbnail. Turn off cover art to save the audio.")
+                    .font(.caption).foregroundStyle(IllucetTheme.warning)
+            }
+        } else if behavior.embeds {
+            if let plan = outputPlan {
+                Text(behavior == .embed
+                    ? "Saves one audio file with the thumbnail inside."
+                    : "Saves the cover inside the audio file and a separate full-size image.")
+                    .font(.caption).foregroundStyle(.secondary)
+                if plan.strategy == .extractOriginalAudio {
+                    Text("Keeps the original audio without re-encoding (.\(plan.fileExtension)).")
+                        .font(.caption).foregroundStyle(.secondary)
+                } else {
+                    Text("Converts the audio to \(model.configuration.audioCodec.rawValue) (.\(plan.fileExtension)).")
+                        .font(.caption).foregroundStyle(.secondary)
+                }
+                if plan.container == .ogg {
+                    Text("Some players don’t show covers for .\(plan.fileExtension) files.")
+                        .font(.caption).foregroundStyle(.secondary)
+                }
+                Toggle("Crop cover art to square", isOn: $model.configuration.cropArtworkSquare)
+                    .accessibilityIdentifier("configuration.thumbnail.square")
+            } else if model.configuration.selectedAudioFormatID == nil {
+                Text("Choose an audio source in Advanced to check cover support.")
+                    .font(.caption).foregroundStyle(IllucetTheme.warning)
+            } else {
+                Text(OutputConversionPlanner.unsupportedAudioCover)
+                    .font(.caption).foregroundStyle(IllucetTheme.warning)
+                Button("Convert to M4A (AAC) and embed cover") {
+                    // Convert this exact stream even when the source offers no AAC.
+                    model.configuration.formatSelectionProvenance = .manual
+                    model.configuration.audioCodec = .aac
+                    model.configuration.container = .m4a
+                    model.configuration = OutputCapabilityMatrix.normalized(model.configuration)
+                }
+            }
+        } else if behavior == .separate {
+            Text("Saves an image beside the audio file. Choose Embed as cover art for one file.")
+                .font(.caption).foregroundStyle(.secondary)
+        }
     }
 
     var isThumbnailOnly: Bool {
@@ -217,7 +263,7 @@ extension DownloadConfigurationView {
                 model.configuration.bundleStyle
             ) {
                 Text(
-                    "Packages are finalized before export and include media, thumbnail, selected subtitles, metadata JSON, description, chapters, and a manifest. ZIP reports byte progress and contains only that finalized folder."
+                    "Packages include media, selected images and subtitles, metadata JSON, description, chapters, and a manifest. ZIP reports byte progress and contains only that finalized folder."
                 )
                 .font(.caption)
                 .foregroundStyle(.secondary)

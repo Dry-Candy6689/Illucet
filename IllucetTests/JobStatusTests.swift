@@ -367,6 +367,17 @@ struct JobStatusTests {
         #expect(!policy.exhausted(error: URLError(.timedOut), job: job))
     }
 
+    @Test func updaterAlertIdentifiesThePackageAndRoutesWithoutAJobID() async throws {
+        let sink = NotificationRecorder()
+        let service = UserNotificationService(deliver: { await sink.add($0) })
+        await service.notifyUpdate(version: "2026.12.28")
+        let messages = await sink.messages
+        let alert = try #require(messages.first)
+        #expect(alert.title.contains("yt-dlp"))
+        #expect(alert.body.contains("2026.12.28"))
+        #expect(IllucetNotificationTarget(identifier: alert.id, userInfo: [:]) == .extractorUpdates)
+    }
+
     @Test func completionAndFailureMessagesContainOnlySafeJobFacts() async {
         let sink = NotificationRecorder()
         let service = UserNotificationService(deliver: { await sink.add($0) })

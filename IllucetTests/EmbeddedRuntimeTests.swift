@@ -26,12 +26,13 @@ struct EmbeddedRuntimeTests {
         )
 
         for cycle in 1 ... 2 {
+            let recorder = PythonEventRecorder()
             let engine = try PythonEngine(
                 pythonHome: resources.appending(path: "python"),
                 bundledApp: resources.appending(path: "PythonApp"),
                 bundledPackages: resources.appending(path: "PythonPackages"),
                 writablePackages: writable,
-                recorder: PythonEventRecorder()
+                recorder: recorder
             )
             try await engine.start()
             let response = try await engine.execute(
@@ -49,7 +50,55 @@ struct EmbeddedRuntimeTests {
                         requestJSON: String(repeating: "x", count: 512 * 1_024 + 1))
                 }
             }
+            await #expect(throws: PythonBridgeError.self) {
+                try await engine.execute(requestID: 3000, requestJSON: #"{"action":"basic"}"#, publicWatch: true)
+            }
+
+            func read(_ id: UInt64, watch: Bool = true) -> Task<String, Error> {
+                Task {
+                    try await engine.execute(requestID: id,
+                        requestJSON: #"{"action":"delay","steps":120,"interval":0.003}"#, publicWatch: watch)
+                }
+            }
+            func running(_ id: UInt64) async -> Bool {
+                let deadline = ContinuousClock.now.advanced(by: .seconds(3))
+                while !recorder.events(for: id).contains(where: { $0.kind == "started" }), .now < deadline {
+                    try? await Task.sleep(for: .milliseconds(4))
+                }
+                return recorder.events(for: id).contains(where: { $0.kind == "started" })
+            }
+
+            // Fill every public slot. One interpreter can overlap these reads
+            // while they sleep, without mixing request events or ordinary work.
+            let ids = (0..<PythonEngine.publicReadLimit).map { UInt64(3001 + $0) }
+            let reads = ids.map { read($0) }
+            for id in ids { #expect(await running(id)) }
+            for id in ids { #expect(!recorder.events(for: id).contains(where: { $0.kind == "finished" })) }
+            if cycle == 1 {
+                let ordinary = read(3100, watch: false)
+                let cancelled = ids.count / 2
+                reads[cancelled].cancel()
+                await #expect(throws: CancellationError.self) { try await reads[cancelled].value }
+                #expect(recorder.events(for: 3100).isEmpty)
+                for (index, task) in reads.enumerated() where index != cancelled {
+                    _ = try await task.value
+                }
+                _ = try await ordinary.value
+                let events = recorder.allEvents
+                let began = try #require(events.firstIndex { $0.requestID == 3100 && $0.kind == "started" })
+                for (index, id) in ids.enumerated() {
+                    let event = index == cancelled ? "cancelled" : "finished"
+                    let completed = try #require(events.firstIndex { $0.requestID == id && $0.kind == event })
+                    #expect(completed < began)
+                }
+            }
             try await engine.shutdown()
+            if cycle == 2 {
+                for (id, job) in zip(ids, reads) {
+                    _ = await job.result
+                    #expect(recorder.events(for: id).contains(where: { $0.kind == "cancelled" }))
+                }
+            }
         }
     }
 

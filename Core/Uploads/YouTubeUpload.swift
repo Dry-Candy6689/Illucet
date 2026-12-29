@@ -78,6 +78,8 @@ struct YouTubeUpload: Identifiable, Codable, Equatable, Sendable {
 
     let source: UploadSource
     let channelID: String
+    /// Older jobs belong to the separate Upload connection.
+    var usesFlowAccount: Bool?
     let title: String
     var description: String
     let options: UploadOptions

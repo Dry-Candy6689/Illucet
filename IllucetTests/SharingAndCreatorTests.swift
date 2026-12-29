@@ -13,7 +13,6 @@ struct SharingAndCreatorTests {
         defer { model.saveTask?.cancel(); model.sponsorBlockPreviewTask?.cancel() }
         for _ in 0..<200 where model.startupState.blocksInteraction { try await Task.sleep(for: .milliseconds(20)) }
         #expect(model.startupState == .ready)
-        model.presentsOnboarding = false
         model.settings.sharedLinks = SharedLinkPreferences()
         model.URLText = "draft"
         model.refreshSharedLinks(inbox: inbox)

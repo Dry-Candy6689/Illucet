@@ -126,7 +126,10 @@ struct DownloadDefaultsView: View {
                     }
                 }
                 .accessibilityIdentifier("settings.downloads.thumbnail")
-                if model.settings.thumbnailBehavior == .thumbnailOnly
+                if OutputCapabilityMatrix.hasIncompatibleAudioCover(model.settings.configuration()) {
+                    Text(OutputConversionPlanner.unsupportedAudioCover)
+                        .font(.caption).foregroundStyle(IllucetTheme.warning)
+                } else if model.settings.thumbnailBehavior == .thumbnailOnly
                     || (model.settings.defaultMode == .audioOnly && model.settings.thumbnailBehavior.embeds) {
                     Toggle("Square crop", isOn: Binding(
                         get: { model.settings.configuration().cropArtworkSquare },

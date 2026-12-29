@@ -28,11 +28,11 @@ struct UsabilityCleanupTests {
             #expect(metrics.middleWidth > metrics.sideWidth)
             #expect(metrics.center(of: .download) == width / 2)
             #expect(metrics.center(of: AppTab.queue.root) == width / 2)
-            let tabs: [AppTab] = rtl ? [.settings, .history, .download, .upload, .watch] : [.watch, .upload, .download, .history, .settings]
+            let tabs: [AppTab] = rtl ? [.settings, .history, .download, .watch] : [.watch, .download, .history, .settings]
             var previous: CGFloat = -1
             for tab in tabs {
                 let center = metrics.center(of: tab)
-                let size = tab == .download ? metrics.middleWidth : metrics.sideWidth
+                let size = metrics.itemWidth(tab)
                 #expect(center > previous)
                 #expect(abs(metrics.highlightWidth(at: center) - size) < 0.001)
                 for offset in [-size / 2, 0, size / 2] {
@@ -40,7 +40,9 @@ struct UsabilityCleanupTests {
                 }
                 previous = center
             }
-            let mid = (metrics.center(of: .upload) + width / 2) / 2
+            #expect(metrics.itemWidth(.watch) == metrics.sideWidth * 2 + metrics.spacing)
+            #expect(AppTab.navigation == [.watch, .download, .history, .settings])
+            let mid = (metrics.center(of: .history) + width / 2) / 2
             #expect(abs(metrics.highlightWidth(at: mid) - (metrics.sideWidth + metrics.middleWidth) / 2) < 0.001)
             #expect(metrics.tab(at: CGPoint(x: width / 2, y: -25)) == nil)
             #expect(metrics.tab(at: CGPoint(x: width + 25, y: 20)) == nil)
@@ -530,6 +532,37 @@ struct UsabilityCleanupTests {
     }
 
     @Test @MainActor
+    func flowNeverProbesTheClipboardAndReturningToDownloadUsesThePreferenceOnce() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let model = IllucetAppModel(persistence: IllucetPersistence(rootURL: root), fixtureModeOverride: true)
+        await model.startupTask?.value
+        defer { model.saveTask?.cancel() }
+        model.settings.startPage = .watch
+        model.selectedTab = .watch
+        model.settings.clipboard = .init(enabled: true, checkAtStartup: true, explained: true, behavior: .fill)
+        model.URLText = ""
+        model.lastAutomaticClipboardChange = nil
+        var probes = 0
+        var reads = 0
+        let access = ClipboardAccess(changeCount: { probes += 1; return 17 },
+            containsURL: { probes += 1; return true },
+            readText: { reads += 1; return DeveloperFixtures.RickURL.absoluteString }, isActive: { true })
+        await model.checkClipboardOnActivation(access: access)
+        #expect(probes == 0 && reads == 0 && model.lastAutomaticClipboardChange == nil)
+        model.selectedTab = .download
+        model.settings.clipboard?.enabled = false
+        await model.checkClipboardOnActivation(access: access)
+        #expect(probes == 0 && reads == 0)
+        model.settings.clipboard?.enabled = true
+        await model.checkClipboardOnActivation(access: access)
+        #expect(model.URLText == DeveloperFixtures.RickURL.absoluteString && reads == 1)
+        model.URLText = ""
+        await model.checkClipboardOnActivation(access: access)
+        #expect(model.URLText.isEmpty && reads == 1)
+    }
+
+    @Test @MainActor
     func delayedClipboardDetectionCannotReadAfterContextChanges() async throws {
         let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: root) }
@@ -541,7 +574,7 @@ struct UsabilityCleanupTests {
             model.settings.clipboard = ClipboardPreferences(enabled: true, checkAtStartup: true, explained: true, behavior: .fill)
             model.URLText = ""
             model.presentsConfiguration = false
-            model.replaysPipGuide = false
+            model.selectedTab = .download
             model.lastAutomaticClipboardChange = nil
             var revision = 1
             var active = true
@@ -560,7 +593,7 @@ struct UsabilityCleanupTests {
             case 3: active = false
             case 4: model.settings.clipboard?.enabled = false
             case 5: check.cancel()
-            case 6: model.replaysPipGuide = true
+            case 6: model.selectedTab = .watch
             default:
                 model.URLText = "edited then cleared"
                 model.URLText = ""
@@ -649,7 +682,6 @@ struct UsabilityCleanupTests {
         let model = IllucetAppModel(persistence: persistence, fixtureModeOverride: true)
         await model.startupTask?.value
         defer { model.saveTask?.cancel() }
-        model.presentsOnboarding = false
         model.firstRunState.pastePermissionTipShown = nil
         model.settings.clipboard = .init()
         model.clearURL()
@@ -664,9 +696,9 @@ struct UsabilityCleanupTests {
         model.presentsMetadata = true
         #expect(!model.presentsPastePermissionTip)
         model.presentsMetadata = false
-        model.pipGuideStep = .link
+        model.selectedTab = .watch
         #expect(!model.presentsPastePermissionTip)
-        model.pipGuideStep = nil
+        model.selectedTab = .download
         #expect(model.presentsPastePermissionTip)
         model.pastePermissionTipDidAppear()
         model.dismissPastePermissionTip()

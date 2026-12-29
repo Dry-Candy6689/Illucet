@@ -121,7 +121,7 @@ enum ConversionCapabilityMatrix {
                 rateControls: [.bitRate],
                 bitRatesKbps: [48, 64, 96, 128, 160, 192, 256],
                 isLossless: false,
-                supportsArtworkIn: []
+                supportsArtworkIn: [.opus, .ogg]
             )
         case .vorbis:
             AudioCapability(
@@ -131,7 +131,7 @@ enum ConversionCapabilityMatrix {
                 rateControls: [.quality],
                 bitRatesKbps: [],
                 isLossless: false,
-                supportsArtworkIn: []
+                supportsArtworkIn: [.ogg]
             )
         case .wav:
             AudioCapability(
@@ -227,10 +227,12 @@ enum ConversionCapabilityMatrix {
     }
 
     static func supportsArtwork(
-        codec: AudioCodecPreference,
+        codec: MediaCodec?,
         container: OutputContainerChoice
     ) -> Bool {
-        audio(codec)?.supportsArtworkIn.contains(container) == true
+        audioCodecs.compactMap(audio).contains {
+            $0.nativeCodec == codec && $0.supportsArtworkIn.contains(container)
+        }
     }
 
     static func supportsAudioCopy(

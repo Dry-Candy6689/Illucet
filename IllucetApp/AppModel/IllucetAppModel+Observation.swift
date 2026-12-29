@@ -90,12 +90,6 @@ extension IllucetAppModel {
 
     func handle(_ event: DownloadCoordinatorEvent) {
         switch event {
-        case let .foregroundCompletion(jobID, time):
-            if !fixtureMode, settings.pipPreferences.enabled,
-               settings.pipPreferences.frequency == .downloadUpdates {
-                foregroundDownloadCompletions[jobID] = time
-            }
-            return
         case let .upsertJob(job):
             if let index = jobs.firstIndex(where: { $0.id == job.id }) {
                 guard job.updatedAt > jobs[index].updatedAt else { return }
@@ -104,6 +98,9 @@ extension IllucetAppModel {
                 jobs.append(job)
             }
             if job.state.isTerminal {
+                if job.isFlowDownload, job.state == .cancelled, !fixtureMode {
+                    Task { await watchOffline.remove([job.id]) }
+                }
                 discardActionPresentations(for: job.id)
             }
             if selectedJob?.id == job.id {
@@ -117,7 +114,7 @@ extension IllucetAppModel {
             history.insert(record, at: 0)
             captureWatchExtras(record)
             if selectedHistoryRecord?.jobID == record.jobID { selectedHistoryRecord = record }
-            presentExportFeedback(for: record)
+            if !record.isFlowDownload { presentExportFeedback(for: record) }
             requestStorageRefresh()
         case let .removeJob(id):
             jobs.removeAll { $0.id == id }
@@ -160,9 +157,10 @@ extension IllucetAppModel {
     }
 
     func captureWatchExtras(_ record: HistoryRecord) {
-        guard !fixtureMode, record.status == .completed else { return }
+        guard !fixtureMode, record.status == .completed,
+              record.isFlowDownload || legacyFlowDownloads.contains(record.jobID) else { return }
         Task(priority: .utility) {
-            let saved = await watchOffline.capture(record, runtime: runtime, estimates: watchLibrary.dislikeEstimates) { id in
+            let saved = await watchOffline.capture(record, detailsForID: runtime.watchOfflineDetails) { id in
                 await WatchArtwork.savedArtwork(for: WatchVideo(id: id, title: record.title))
             }
             if saved { offlineRevision += 1 }

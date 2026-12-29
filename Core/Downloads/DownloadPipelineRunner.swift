@@ -497,9 +497,9 @@ final class DownloadPipelineRunner: @unchecked Sendable {
                 }
             }
 
-            var artworkURL = reusableFile(
-                job.pipelineCheckpoint?.artworkURL
-            )
+            var artworkURL = job.pipelineCheckpoint?.artworkURL.flatMap {
+                reusableSourceFile($0, expectedBytes: nil, allowedRoot: temporaryRoot)
+            }
             if job.configuration.thumbnailBehavior != .none,
                artworkURL == nil {
                 job = try await context.update(
@@ -512,10 +512,10 @@ final class DownloadPipelineRunner: @unchecked Sendable {
                     from: metadata.thumbnails,
                     selectedID: job.configuration.thumbnailID,
                     to: artwork,
-                    outputFormat: job.configuration.thumbnailBehavior == .includeVideoThumbnail
+                    outputFormat: [.includeVideoThumbnail, .embed].contains(job.configuration.thumbnailBehavior)
                         ? .jpeg : job.configuration.thumbnailFormat,
                     cropSquare: job.configuration.cropArtworkSquare
-                        && job.configuration.thumbnailBehavior.embeds
+                        && job.configuration.thumbnailBehavior == .embed
                 )
             }
             job = await context.checkpoint(
@@ -614,12 +614,24 @@ final class DownloadPipelineRunner: @unchecked Sendable {
                     sourceFiles: localFiles,
                     artworkURL: artworkURL
                 )
+                // A saved image keeps its own format and full frame. Only the
+                // embedded copy needs to be a compatible, optionally square cover.
+                var coverURL = artworkURL
+                if outputPlan.requireArtwork, let artworkURL,
+                   job.configuration.thumbnailBehavior == .separateAndEmbed {
+                    coverURL = try await thumbnails.write(
+                        Data(contentsOf: artworkURL),
+                        to: temporaryRoot.appending(path: "audio-cover"),
+                        outputFormat: .jpeg,
+                        cropSquare: job.configuration.cropArtworkSquare
+                    )
+                }
                 let outputResult = try await conversionWorkflow.createOutput(
                     job: job,
                     metadata: metadata,
                     plan: outputPlan,
                     sources: acquiredSources,
-                    artworkURL: artworkURL,
+                    artworkURL: coverURL,
                     temporaryRoot: temporaryRoot,
                     outputURL: output,
                     settings: processingSettings,

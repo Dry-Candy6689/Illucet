@@ -41,7 +41,7 @@ iOS can deny or expire this time. Wait for sending to start before leaving.
 The transfer itself runs in the system networking service.
 
 The app takes an owned movie copy outside iCloud backup. It records the byte
-count, SHA-256, channel and user-selected options. The resumable location stays
+count, SHA-256, connection type, channel and user-selected options. The resumable location stays
 in a separate device-only Keychain item. Task tags contain two UUIDs. Restoration
 checks both identities, the URL, range, length and cellular policy. During a
 background relaunch, Illucet waits for the queued session events before

@@ -27,9 +27,16 @@ typedef struct IllucetPythonJob {
     int32_t result;
     atomic_bool cancelled;
     bool finished;
+    bool public_watch;
     pthread_cond_t completion_condition;
     struct IllucetPythonJob *next;
 } IllucetPythonJob;
+
+typedef struct {
+    IllucetPythonEngine *engine;
+    size_t index;
+    pthread_t thread;
+} IllucetWatchWorker;
 
 struct IllucetPythonEngine {
     char *python_home;
@@ -46,7 +53,10 @@ struct IllucetPythonEngine {
     pthread_cond_t shutdown_condition;
     IllucetPythonJob *queue_head;
     IllucetPythonJob *queue_tail;
-    IllucetPythonJob *current_job;
+    IllucetPythonJob *active[ILLUCET_PYTHON_PUBLIC_READ_LIMIT];
+    IllucetWatchWorker readers[ILLUCET_PYTHON_PUBLIC_READ_LIMIT - 1];
+    size_t reader_count;
+    PyInterpreterState *interpreter;
 
     bool thread_created;
     bool join_in_progress;
@@ -603,7 +613,9 @@ static void illucet_process_job(IllucetPythonJob *job) {
         return;
     }
 
-    PyObject *function = PyObject_GetAttrString(module, "handle_request");
+    PyObject *function = PyObject_GetAttrString(
+        module, job->public_watch ? "handle_public_watch_request" : "handle_request"
+    );
     if (function == NULL) {
         Py_DECREF(module);
         job->error_message = illucet_python_exception_message();
@@ -675,6 +687,124 @@ static void illucet_process_job(IllucetPythonJob *job) {
     illucet_current_job = NULL;
 }
 
+static void *illucet_public_watch_worker(void *context);
+
+// Caller holds the queue mutex. Only allocate workers for concurrent public
+// requests. Threads stay asleep through ordinary downloads and account work.
+// If any creation fails the existing readers still drain the queue.
+static void illucet_grow_readers(IllucetPythonEngine *engine) {
+    if (engine->stopping || !engine->queue_head || !engine->queue_head->public_watch) {
+        return;
+    }
+    size_t count = 0;
+    for (size_t i = 0; i < ILLUCET_PYTHON_PUBLIC_READ_LIMIT; i++) {
+        if (engine->active[i] != NULL) {
+            if (!engine->active[i]->public_watch) { return; }
+            count++;
+        }
+    }
+    if (count == 0) { return; } // The primary takes the first request.
+    for (IllucetPythonJob *job = engine->queue_head;
+         job && job->public_watch && count < ILLUCET_PYTHON_PUBLIC_READ_LIMIT;
+         job = job->next) {
+        count++;
+    }
+    if (count <= engine->reader_count + 1) { return; }
+    pthread_attr_t attributes;
+    if (pthread_attr_init(&attributes) != 0) { return; }
+    if (pthread_attr_setstacksize(&attributes, ILLUCET_PYTHON_WORKER_STACK_SIZE) == 0) {
+        while (engine->reader_count + 1 < count) {
+            IllucetWatchWorker *reader = &engine->readers[engine->reader_count];
+            reader->engine = engine;
+            reader->index = engine->reader_count + 1;
+            if (pthread_create(&reader->thread, &attributes, illucet_public_watch_worker, reader) != 0) {
+                break;
+            }
+            engine->reader_count++;
+        }
+    }
+    pthread_attr_destroy(&attributes);
+}
+
+// Check every running job. A non-public job at the head of the FIFO
+// blocks every later request until the primary has finished it.
+static bool illucet_can_take_job(IllucetPythonEngine *engine, size_t index) {
+    IllucetPythonJob *head = engine->queue_head;
+    if (!head) { return false; }
+    bool idle = true;
+    for (size_t i = 0; i < ILLUCET_PYTHON_PUBLIC_READ_LIMIT; i++) {
+        if (engine->active[i]) {
+            if (!head->public_watch || !engine->active[i]->public_watch) { return false; }
+            idle = false;
+        }
+    }
+    return index == 0 || !idle;
+}
+
+static void illucet_run_jobs(IllucetPythonEngine *engine, size_t index) {
+    IllucetPythonJob **slot = &engine->active[index];
+    PyThreadState *state = PyEval_SaveThread();
+    while (true) {
+        pthread_mutex_lock(&engine->mutex);
+        while (!illucet_can_take_job(engine, index) &&
+               !(engine->stopping && (index != 0 || !engine->queue_head))) {
+            pthread_cond_wait(&engine->queue_condition, &engine->mutex);
+        }
+        if (engine->stopping && (index != 0 || !engine->queue_head)) {
+            pthread_mutex_unlock(&engine->mutex);
+            break;
+        }
+        IllucetPythonJob *job = engine->queue_head;
+        engine->queue_head = job->next;
+        if (!engine->queue_head) {
+            engine->queue_tail = NULL;
+        }
+        *slot = job;
+        illucet_grow_readers(engine);
+        pthread_cond_broadcast(&engine->queue_condition);
+        pthread_mutex_unlock(&engine->mutex);
+
+        if (atomic_load_explicit(&job->cancelled, memory_order_relaxed)) {
+            job->error_message = illucet_copy_string("The queued Python request was cancelled before execution.");
+            job->result = ILLUCET_PYTHON_CANCELLED;
+        } else {
+            PyEval_RestoreThread(state);
+            illucet_process_job(job);
+            state = PyEval_SaveThread();
+        }
+
+        pthread_mutex_lock(&engine->mutex);
+        *slot = NULL;
+        job->finished = true;
+        pthread_cond_signal(&job->completion_condition);
+        pthread_cond_broadcast(&engine->queue_condition);
+        pthread_mutex_unlock(&engine->mutex);
+    }
+    // Shutdown stops creating readers before the primary leaves this loop.
+    // Join without the interpreter lock, before finalizing the interpreter.
+    if (index == 0) {
+        for (size_t i = 0; i < engine->reader_count; i++) {
+            pthread_join(engine->readers[i].thread, NULL);
+        }
+    }
+    PyEval_RestoreThread(state);
+}
+
+static void *illucet_public_watch_worker(void *context) {
+    IllucetWatchWorker *worker = context;
+    IllucetPythonEngine *engine = worker->engine;
+    PyThreadState *state = PyThreadState_New(engine->interpreter);
+    if (state) {
+        PyThreadState_Swap(state);
+        illucet_current_engine = engine;
+        illucet_run_jobs(engine, worker->index);
+        illucet_current_engine = NULL;
+        PyThreadState_Clear(state);
+        PyThreadState_DeleteCurrent();
+    }
+    return NULL;
+}
+
 static void *illucet_python_worker(void *opaque_engine) {
     IllucetPythonEngine *engine = opaque_engine;
     illucet_current_engine = engine;
@@ -713,43 +843,8 @@ static void *illucet_python_worker(void *opaque_engine) {
         return NULL;
     }
 
-    while (true) {
-        pthread_mutex_lock(&engine->mutex);
-        while (engine->queue_head == NULL && !engine->stopping) {
-            pthread_cond_wait(&engine->queue_condition, &engine->mutex);
-        }
-
-        if (engine->queue_head == NULL && engine->stopping) {
-            pthread_mutex_unlock(&engine->mutex);
-            break;
-        }
-
-        IllucetPythonJob *job = engine->queue_head;
-        engine->queue_head = job->next;
-        if (engine->queue_head == NULL) {
-            engine->queue_tail = NULL;
-        }
-        engine->current_job = job;
-        pthread_mutex_unlock(&engine->mutex);
-
-        if (atomic_load_explicit(
-                &job->cancelled,
-                memory_order_relaxed
-            )) {
-            job->error_message = illucet_copy_string(
-                "The queued Python request was cancelled before execution."
-            );
-            job->result = ILLUCET_PYTHON_CANCELLED;
-        } else {
-            illucet_process_job(job);
-        }
-
-        pthread_mutex_lock(&engine->mutex);
-        engine->current_job = NULL;
-        job->finished = true;
-        pthread_cond_signal(&job->completion_condition);
-        pthread_mutex_unlock(&engine->mutex);
-    }
+    engine->interpreter = PyInterpreterState_Get();
+    illucet_run_jobs(engine, 0);
 
     int finalize_result = Py_FinalizeEx();
 
@@ -938,6 +1033,7 @@ int32_t illucet_python_engine_execute(
     IllucetPythonEngine *engine,
     uint64_t request_id,
     const char *request_json,
+    bool public_watch,
     char **response_json,
     char **error_message
 ) {
@@ -968,6 +1064,7 @@ int32_t illucet_python_engine_execute(
         return ILLUCET_PYTHON_ERROR;
     }
     job->request_id = request_id;
+    job->public_watch = public_watch;
     job->request_json = illucet_copy_string(request_json);
     atomic_init(&job->cancelled, false);
 
@@ -1003,7 +1100,8 @@ int32_t illucet_python_engine_execute(
         engine->queue_tail->next = job;
         engine->queue_tail = job;
     }
-    pthread_cond_signal(&engine->queue_condition);
+    if (job->public_watch) { illucet_grow_readers(engine); }
+    pthread_cond_broadcast(&engine->queue_condition);
 
     while (!job->finished) {
         pthread_cond_wait(&job->completion_condition, &engine->mutex);
@@ -1037,13 +1135,11 @@ void illucet_python_engine_cancel(
     }
 
     pthread_mutex_lock(&engine->mutex);
-    if (engine->current_job != NULL &&
-        engine->current_job->request_id == request_id) {
-        atomic_store_explicit(
-            &engine->current_job->cancelled,
-            true,
-            memory_order_relaxed
-        );
+    for (size_t i = 0; i < ILLUCET_PYTHON_PUBLIC_READ_LIMIT; i++) {
+        IllucetPythonJob *active = engine->active[i];
+        if (active && active->request_id == request_id) {
+            atomic_store_explicit(&active->cancelled, true, memory_order_relaxed);
+        }
     }
     for (IllucetPythonJob *job = engine->queue_head;
          job != NULL;
@@ -1095,12 +1191,11 @@ int32_t illucet_python_engine_shutdown(
 
     engine->join_in_progress = true;
     engine->stopping = true;
-    if (engine->current_job != NULL) {
-        atomic_store_explicit(
-            &engine->current_job->cancelled,
-            true,
-            memory_order_relaxed
-        );
+    for (size_t i = 0; i < ILLUCET_PYTHON_PUBLIC_READ_LIMIT; i++) {
+        IllucetPythonJob *active = engine->active[i];
+        if (active) {
+            atomic_store_explicit(&active->cancelled, true, memory_order_relaxed);
+        }
     }
     for (IllucetPythonJob *job = engine->queue_head;
          job != NULL;

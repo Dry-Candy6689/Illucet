@@ -36,9 +36,9 @@ struct WatchHistoryArchive: Codable, Sendable {
         init(_ record: WatchRecord, completed: Bool) {
             let video = record.video
             videoID = video.id
-            title = Self.clean(video.title) ?? "YouTube video"
-            creator = Self.clean(video.creator)
-            handle = Self.clean(video.handle)
+            title = WatchVideo.safeText(video.title) ?? "YouTube video"
+            creator = WatchVideo.safeText(video.creator)
+            handle = WatchVideo.safeText(video.handle)
             channelID = video.channelID
             genre = video.genre
             topic = video.topic.flatMap(WatchTopic.init(rawValue:))
@@ -49,13 +49,6 @@ struct WatchHistoryArchive: Codable, Sendable {
             self.completed = completed || record.finished
         }
 
-        private static func clean(_ value: String?) -> String? {
-            guard let value, !value.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
-                  !value.contains("://"), !value.contains("\0"), value == DiagnosticRedactor.redact(value)
-            else { return nil }
-            return value
-        }
-
         var record: WatchRecord {
             let video = WatchVideo(id: videoID, title: title, creator: creator, duration: duration,
                                    isShort: short, handle: handle, channelID: channelID,
@@ -64,8 +57,8 @@ struct WatchHistoryArchive: Codable, Sendable {
         }
 
         fileprivate func valid(asOf latest: Date) -> Bool {
-            guard record.video.valid, Self.clean(title) != nil, Self.clean(creator) == creator,
-                  Self.clean(handle) == handle, seconds.isFinite, (0...100_000_000).contains(seconds),
+            guard record.video.valid, WatchVideo.safeText(title) != nil, WatchVideo.safeText(creator) == creator,
+                  WatchVideo.safeText(handle) == handle, seconds.isFinite, (0...100_000_000).contains(seconds),
                   watchedAt.timeIntervalSince1970 >= 0, watchedAt <= latest else { return false }
             guard let duration else { return true }
             return duration <= 100_000_000 && seconds <= duration + 1
@@ -85,10 +78,10 @@ struct WatchHistoryArchive: Codable, Sendable {
         self.entries = entries
     }
 
-    func validate() throws {
+    func validate(allowEmpty: Bool = false) throws {
         guard format == "Illucet.WatchHistory" else { throw Failure.invalid }
         guard version == 1 else { throw Failure.unsupported }
-        guard !entries.isEmpty else { throw Failure.empty }
+        guard allowEmpty || !entries.isEmpty else { throw Failure.empty }
         let latest = Date.now.addingTimeInterval(24 * 60 * 60)
         guard exportedAt.timeIntervalSince1970 >= 0, exportedAt <= latest else { throw Failure.invalid }
         var seen = Set<String>()
@@ -117,19 +110,6 @@ struct WatchHistoryArchive: Codable, Sendable {
     }
 
     @concurrent static func read(from url: URL) async throws -> Self {
-        let scoped = url.startAccessingSecurityScopedResource()
-        defer { if scoped { url.stopAccessingSecurityScopedResource() } }
-        guard url.isFileURL, try url.resourceValues(forKeys: [.isRegularFileKey]).isRegularFile == true else {
-            throw Failure.invalid
-        }
-        let file = try FileHandle(forReadingFrom: url)
-        defer { try? file.close() }
-        var data = Data()
-        while let chunk = try file.read(upToCount: 256 * 1024), !chunk.isEmpty {
-            try Task.checkCancellation()
-            guard data.count + chunk.count <= maximumBytes else { throw Failure.tooLarge }
-            data.append(chunk)
-        }
-        return try decode(data)
+        try decode(BackupFile.contents(of: url, maximumBytes: maximumBytes, sizeError: Failure.tooLarge))
     }
 }

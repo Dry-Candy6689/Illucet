@@ -1,4 +1,5 @@
 import Combine
+import CryptoKit
 import Foundation
 
 struct WatchPlaylist: Identifiable, Codable, Equatable {
@@ -55,15 +56,25 @@ struct WatchHistoryDay: Identifiable {
 struct WatchFeedback: Codable, Equatable {
     var hidden = Set<String>()
     var blockedChannels = Set<String>()
+    // Feedback only needs an equality check. Do not persist untrusted
+    // titles, names or handles in the local suppression list.
+    var hiddenShorts: Set<Data>?
+    var blockedHandles: Set<Data>?
 
-    var isEmpty: Bool { hidden.isEmpty && blockedChannels.isEmpty }
+    static func fingerprint(_ text: String) -> Data {
+        Data(SHA256.hash(data: Data(text.utf8)))
+    }
+
+    var isEmpty: Bool { hidden.isEmpty && blockedChannels.isEmpty && hiddenShorts?.isEmpty != false && blockedHandles?.isEmpty != false }
     func includes(_ video: WatchVideo) -> Bool {
-        !hidden.contains(video.id) && !(video.channelID.map(blockedChannels.contains) ?? false)
+        if hidden.contains(video.id) || blockedChannels.contains(video.channelID ?? "") { return false }
+        if let handle = video.handle, blockedHandles?.contains(Self.fingerprint(handle.lowercased())) == true { return false }
+        if let hiddenShorts, let key = WatchFeed.shortKey(video), hiddenShorts.contains(Self.fingerprint(key)) { return false }
+        return true
     }
 }
 
-/// A Watch override stores two choices. The full Download form owns the
-/// destination, filename and advanced editing controls.
+/// Flow stores only the two output choices shown in Offline downloads.
 struct WatchDownloadOptions: Codable, Equatable, Sendable {
     static let resolutions = [144, 240, 360, 480, 720, 1080, 1440, 2160, 4320]
     static let formats: [OutputContainerChoice] = [.mp4, .mov, .mkv, .m4a, .mp3]
@@ -77,6 +88,20 @@ struct WatchDownloadOptions: Codable, Equatable, Sendable {
     var label: String {
         if audioOnly { return container.rawValue + " audio" }
         return container.rawValue + " · " + (maximumResolution.map { "\($0)p" } ?? "Best")
+    }
+
+    /// A previous version could follow the main app's preset. Snapshot it
+    /// once, without copying destinations, sidecars or editing policies.
+    static func fromLegacyDefaults(_ value: DownloadConfiguration) -> Self {
+        guard value.hasMediaTimeline else { return Self() }
+        if value.mode == .audioOnly {
+            return Self(container: value.container == .mp3 || value.audioCodec == .mp3 ? .mp3 : .m4a)
+        }
+        let height = value.maximumResolution.map { limit in
+            resolutions.last(where: { $0 <= limit }) ?? resolutions[0]
+        }
+        let format: OutputContainerChoice = [.mp4, .mov, .mkv].contains(value.container) ? value.container : .mp4
+        return Self(container: format, maximumResolution: height)
     }
 
     func configuration(using defaults: DownloadConfiguration) -> DownloadConfiguration {
@@ -104,12 +129,71 @@ struct WatchDownloadOptions: Codable, Equatable, Sendable {
 @MainActor
 final class WatchLibrary: ObservableObject {
     private let preferences: UserDefaults
+    // Playback settings are app preferences. Viewing activity, queue and
+    // saves have no backing store for an Incognito viewer.
+    let incognito: Bool
+    #if DEBUG
+    private(set) lazy var playbackLog: WatchPlaybackLog? = incognito ? nil : WatchPlaybackLog(preferences: preferences)
+    #else
+    var playbackLog: WatchPlaybackLog? { nil }
+    #endif
+    private var activity: UserDefaults? { incognito ? nil : preferences }
     private var progress: WatchHistoryStore?
+    var homeOpening: WatchHomeOpening?
     private var channelChanges: AnyCancellable?
     private(set) var watchedIDs = Set<String>()
     private(set) var finishedIDs = Set<String>()
+    let alerts: WatchAlerts
+    @Published private(set) var engagement = WatchEngagement()
     @Published private(set) var profile = WatchHistoryStore.guest
     @Published private(set) var historyUnavailable = false
+    @Published private(set) var importedInterests = WatchInterests()
+    private var interestKey: String { "watch.interests." + profile }
+    private var importedAt: Date?
+    // Intentionally not published. Seeing a card must not reshuffle the
+    // current feed or change what is queued for autoplay beneath a finger.
+    private var impressions = WatchSuggestionMemory()
+    private var suggestionKey: String { "watch.suggestionRotation." + profile }
+    private var learnsFromPlayback: Bool {
+        !incognito && preferences.object(forKey: "watch.remember") as? Bool != false &&
+            preferences.object(forKey: "watch.personalized") as? Bool != false
+    }
+    // Ephemeral public watch-next cards. Only actual play enters this small
+    // pool, never a feed impression, preview or a neighbouring player's preroll.
+    private var watchedSources = [(id: String, rows: [WatchVideo], until: ContinuousClock.Instant)]()
+
+    func releaseSuggestions() { watchedSources.removeAll() }
+
+    func publicSuggestions(now: ContinuousClock.Instant = .now) -> [WatchVideo] {
+        guard learnsFromPlayback else { return [] }
+        watchedSources.removeAll { $0.until <= now }
+        let recent = Set(recommendationHistory.prefix(32).filter {
+            WatchInterests.engaged($0) && feedback.includes($0.video)
+        }.map(\.id))
+        let rows = watchedSources.filter { recent.contains($0.id) }.flatMap(\.rows)
+        return WatchVideo.unique(rows.filter(feedback.includes), showShorts: true)
+    }
+
+    var suggestionMemory: WatchSuggestionMemory { learnsFromPlayback ? impressions : .init() }
+
+    func sawSuggestions(_ ids: Set<String>, profile expected: String, now: Date = .now) {
+        guard profile == expected, learnsFromPlayback, impressions.record(ids, now: now) else { return }
+        persist(impressions, key: suggestionKey)
+    }
+
+    func movedPastShort(_ record: WatchRecord, profile expected: String) {
+        guard profile == expected, learnsFromPlayback, record.video.identifiedShort, !record.finished,
+              record.seconds > 0, record.seconds <= 5, !finishedIDs.contains(record.id),
+              impressions.record([record.id], swipe: true, now: record.watchedAt) else { return }
+        persist(impressions, key: suggestionKey)
+    }
+
+    // The imported scores represent a snapshot. Only later playback should
+    // change them. Keep older positions and watched flags in the full history.
+    var recommendationHistory: [WatchRecord] {
+        guard let importedAt else { return history }
+        return history.filter { $0.watchedAt > importedAt }
+    }
     private let savedKey = "watch.saved"
     private let queueKey = "watch.queue"
     private let playlistKey = "watch.playlists"
@@ -161,21 +245,27 @@ final class WatchLibrary: ObservableObject {
     @Published private(set) var queue = [WatchVideo]()
     @Published private(set) var playlists = [WatchPlaylist]()
     @Published private(set) var feedback = WatchFeedback()
-    @Published private(set) var downloading = Set<String>()
-    @Published var dislikeEstimates = false {
-        didSet { preferences.set(dislikeEstimates, forKey: "watch.dislikeEstimates") }
-    }
-    @Published var offline = WatchOfflineOptions() {
-        didSet { if offline.valid { persist(offline, key: "watch.offline") } }
+    @Published private(set) var offline = WatchOfflineOptions()
+    var saveOfflineDetails: Bool {
+        get { offline.includeDetails }
+        set {
+            offline = WatchOfflineOptions(includeDetails: newValue)
+            persist(offline, key: "watch.offline")
+        }
     }
     @Published var removeSkippedSegments = false {
         didSet { preferences.set(removeSkippedSegments, forKey: "watch.removeSkippedSegments") }
     }
     func downloadConfiguration(using defaults: DownloadConfiguration) -> DownloadConfiguration {
-        var output = downloadOutput?.configuration(using: defaults) ?? defaults
+        var output = downloadOutput.configuration(using: defaults)
+        output.splitChapters = false
+        output.bundleStyle = .mediaOnly
+        // A Flow download always stays on device.
+        output.destination = .appDocuments
+        output.duplicateHandlingOverride = .addNumber
         output.sponsorBlock = .disabled
         if removeSkippedSegments {
-            let categories = Set(SponsorBlockCategory.allCases.filter { playback.sponsors[$0].mode == .skip })
+            let categories = Set(playback.sponsors.downloadCuts)
             if !categories.isEmpty {
                 output.sponsorBlock = SponsorBlockPolicy(isEnabled: true, selectedCategories: categories,
                     categoryRules: SponsorBlockCategory.allCases.map {
@@ -186,12 +276,28 @@ final class WatchLibrary: ObservableObject {
         return output
     }
 
-    @Published private(set) var downloadOutput: WatchDownloadOptions?
+    @Published private(set) var downloadOutput = WatchDownloadOptions()
     @Published private(set) var topics = WatchTopic.allCases
+    @Published private(set) var shortcuts: [WatchCardShortcut]?
 
-    init(preferences: UserDefaults, fixture: Bool, historyDirectory: URL? = nil, account: YouTubeAuthorization? = nil) {
+    func setShortcuts(_ values: [WatchCardShortcut]?) {
+        guard values.map(WatchCardShortcut.valid) != false else { return }
+        shortcuts = values
+        preferences.set(values?.map(\.rawValue), forKey: "watch.cardShortcuts")
+        preferences.set(true, forKey: "watch.showFeedActions")
+    }
+
+    init(preferences: UserDefaults, fixture: Bool, historyDirectory: URL? = nil, account: YouTubeAuthorization? = nil,
+         incognito: Bool = false) {
+        self.incognito = incognito
         self.preferences = preferences
-        playback = .restore(from: preferences, key: playbackKey)
+        alerts = WatchAlerts(preferences: preferences)
+        if preferences.object(forKey: "watch.systemPiP") == nil,
+           let old = preferences.object(forKey: "watch.pip") as? Bool {
+            preferences.set(old, forKey: "watch.systemPiP")
+        }
+        reloadSettings()
+        guard !incognito else { return }
         let decoder = JSONDecoder()
         do {
             let store = try WatchHistoryStore(directory: historyDirectory)
@@ -225,11 +331,24 @@ final class WatchLibrary: ObservableObject {
            let choices = try? decoder.decode(WatchFeedback.self, from: data) {
             feedback = choices
         }
+    }
+
+    func reloadSettings() {
+        let decoder = JSONDecoder()
+        shortcuts = nil
+        playback = .restore(from: preferences, key: playbackKey)
+        if let stored = preferences.stringArray(forKey: "watch.cardShortcuts") {
+            let items = stored.compactMap(WatchCardShortcut.init(rawValue:))
+            if items.count == stored.count, WatchCardShortcut.valid(items) { shortcuts = items }
+        } else if preferences.object(forKey: "watch.showFeedActions") as? Bool == false {
+            shortcuts = [.more]
+        }
         if let data = preferences.data(forKey: "watch.offline"),
-           let value = try? decoder.decode(WatchOfflineOptions.self, from: data), value.valid { offline = value }
-        dislikeEstimates = preferences.bool(forKey: "watch.dislikeEstimates")
+           let value = try? decoder.decode(WatchOfflineOptions.self, from: data), value.valid {
+            offline = WatchOfflineOptions(includeDetails: value.includeDetails)
+        }
         removeSkippedSegments = preferences.bool(forKey: "watch.removeSkippedSegments")
-        if !preferences.bool(forKey: "watch.followDownload") { downloadOutput = WatchDownloadOptions() }
+        downloadOutput = WatchDownloadOptions()
         if let data = preferences.data(forKey: downloadKey),
            let options = try? decoder.decode(WatchDownloadOptions.self, from: data), options.valid {
             downloadOutput = options
@@ -241,7 +360,14 @@ final class WatchLibrary: ObservableObject {
     }
 
     func selectProfile(channel: String?) {
-        profile = WatchHistoryStore.profile(channel: channel)
+        guard !incognito else { return }
+        let next = WatchHistoryStore.profile(channel: channel)
+        if next != profile {
+            homeOpening?.clear()
+            engagement = WatchEngagement()
+        }
+        profile = next
+        alerts.selectProfile(next)
         reloadHistory()
     }
 
@@ -249,23 +375,38 @@ final class WatchLibrary: ObservableObject {
     private var searchKey: String { "watch.searches." + profile }
 
     func recordSearch(_ term: String) {
-        guard WatchSearchTerm.allowed(term), preferences.object(forKey: "watch.searchHistory") as? Bool != false else { return }
+        guard !incognito, WatchSearchTerm.allowed(term), preferences.object(forKey: "watch.searchHistory") as? Bool != false else { return }
         let others = recentSearches.filter { $0.caseInsensitiveCompare(term) != .orderedSame }
         recentSearches = [term] + others.prefix(49)
-        preferences.set(recentSearches, forKey: searchKey)
+        activity?.set(recentSearches, forKey: searchKey)
     }
 
     func forgetSearch(_ term: String? = nil) {
         if let term {
             recentSearches.removeAll { $0 == term }
-            preferences.set(recentSearches, forKey: searchKey)
+            activity?.set(recentSearches, forKey: searchKey)
         } else {
             recentSearches = []
-            preferences.removeObject(forKey: searchKey)
+            activity?.removeObject(forKey: searchKey)
         }
     }
 
     private func reloadHistory() {
+        releaseSuggestions()
+        if let data = preferences.data(forKey: suggestionKey), data.count <= 40 * 1024,
+           let value = try? JSONDecoder().decode(WatchSuggestionMemory.self, from: data), value.valid {
+            impressions = value
+        } else {
+            impressions = .init()
+        }
+        if let data = preferences.data(forKey: interestKey), data.count <= 16_384,
+           let value = try? JSONDecoder().decode(WatchInterests.self, from: data), value.valid {
+            importedAt = preferences.object(forKey: interestKey + ".importedAt") as? Date
+            importedInterests = value
+        } else {
+            importedAt = nil
+            importedInterests = .init()
+        }
         recentSearches = Array((preferences.stringArray(forKey: searchKey) ?? []).filter(WatchSearchTerm.allowed).prefix(50))
         watchedIDs = []
         finishedIDs = []
@@ -275,6 +416,14 @@ final class WatchLibrary: ObservableObject {
             (watchedIDs, finishedIDs) = try progress.index(profile: profile)
             history = try progress.records(profile: profile, limit: WatchHistoryStore.pageSize)
         } catch { historyUnavailable = true }
+    }
+
+    func historyForBackup() async throws -> WatchHistoryArchive {
+        guard !incognito, !historyUnavailable, let progress else { throw WatchHistoryArchive.Failure.unavailable }
+        let source = profile
+        let file = try await progress.snapshot(profile: source)
+        guard source == profile else { throw WatchHistoryArchive.Failure.profileChanged }
+        return file
     }
 
     func exportHistory() async throws -> Data {
@@ -315,27 +464,111 @@ final class WatchLibrary: ObservableObject {
         if let row = history.first(where: { $0.id == id }) { return row }
         return try? progress?.record(id, profile: profile)
     }
+
+    /// Website positions are display and resume hints. Never put them in
+    /// local exports, local history actions or the guest recommendation model.
+    func playbackRecord(_ id: String) -> WatchRecord? {
+        let local = record(id)
+        return local
+    }
+
+    func hasWatched(_ id: String) -> Bool {
+        return watchedIDs.contains(id)
+    }
     func isSaved(_ id: String) -> Bool { saved.contains { $0.id == id } }
 
-    func recommendations(_ candidates: [WatchVideo], excluding videoID: String) -> [WatchVideo] {
+    /// Keep Up next, the player controls and the next prepared player in
+    /// agreement. Include relevant results even on a long Home page.
+    func recommendationFeed(at date: Date) -> WatchFeed {
+        let day = Int(max(0, date.timeIntervalSince1970) / 86_400)
+        return WatchFeed(topic: nil, round: day, history: learnsFromPlayback ? recommendationHistory : [],
+                         available: topics, watched: learnsFromPlayback ? watchedIDs : [], finished: finishedIDs,
+                         seed: learnsFromPlayback ? importedInterests : .init(), suggestions: suggestionMemory, now: date)
+    }
+
+    /// One movie owns one ordering. Clock, buffer and gesture updates all
+    /// read it, while queue, history, profile and page changes invalidate it.
+    @MainActor final class MovieOrder {
+        private struct Input: Equatable {
+            let page: [WatchVideo]
+            let current: String
+            let profile: String
+            let queue: [WatchVideo]
+            let feedback: WatchFeedback
+            let watched, finished: Set<String>
+            let remember, hideFinished: Bool
+            let rotation: WatchSuggestionMemory
+            let now: Date
+        }
+        private var previous: Input?
+        private var rows = [WatchVideo]()
+
+        func suggestions(in library: WatchLibrary, page: [WatchVideo], excluding current: String,
+                         rotation: WatchSuggestionMemory, now: Date) -> [WatchVideo] {
+            let input = Input(page: page, current: current, profile: library.profile, queue: library.queue,
+                              feedback: library.feedback, watched: library.watchedIDs, finished: library.finishedIDs,
+                              remember: library.preferences.object(forKey: "watch.remember") as? Bool != false,
+                              hideFinished: library.preferences.object(forKey: "watch.hideFinished") as? Bool != false,
+                              rotation: rotation, now: now)
+            if previous != input {
+                rows = library.recommendations(page, excluding: current, rotation: rotation, now: now, spaceCreators: true)
+                previous = input
+            }
+            return rows
+        }
+    }
+
+    func recommendations(_ candidates: [WatchVideo], related: [WatchVideo] = [], channel: [WatchVideo] = [],
+                         excluding videoID: String, rotation: WatchSuggestionMemory? = nil, now: Date = .now,
+                         spaceCreators: Bool = false) -> [WatchVideo] {
         let remember = preferences.object(forKey: "watch.remember") as? Bool != false
         let hideFinished = preferences.object(forKey: "watch.hideFinished") as? Bool != false
         let queued = Set(queue.map(\.id))
-        let rows = WatchVideo.unique(candidates, showShorts: false).filter {
+        var input = candidates
+        if !related.isEmpty {
+            input = []
+            input.reserveCapacity(candidates.count + related.count)
+            for index in 0..<max(candidates.count, related.count) {
+                if index < related.count { input.append(related[index]) }
+                if index < candidates.count { input.append(candidates[index]) }
+            }
+        }
+        let rows = WatchVideo.unique(input + channel, showShorts: false).filter {
             $0.id != videoID && !queued.contains($0.id) && feedback.includes($0) && (!remember || !hideFinished || !finishedIDs.contains($0.id))
         }
-        guard remember else { return rows }
-        func first(_ item: WatchVideo) -> Bool { !watchedIDs.contains(item.id) }
-        return rows.filter(first) + rows.filter { !first($0) }
+        var ordered = rows
+        if remember {
+            let memory = rotation ?? suggestionMemory
+            let ready = memory.isEmpty ? rows : rows.filter { !memory.cooling($0.id, now: now) }
+            // Preserve a useful fallback for a direct link with very few results.
+            let pool = ready.isEmpty ? rows : ready
+            func first(_ item: WatchVideo) -> Bool { !watchedIDs.contains(item.id) }
+            ordered = pool.filter(first) + pool.filter { !first($0) }
+        }
+        // Hiding queued or watched videos can leave two uploads next to
+        // each other. Repair All only, leaving explicit creator lists intact.
+        return spaceCreators ? WatchFeed.arranged(ordered, short: false) : ordered
     }
 
-    func remember(_ video: WatchVideo, seconds: Double) {
+    func remember(_ video: WatchVideo, seconds: Double, related: [WatchVideo] = []) {
         guard let progress, preferences.object(forKey: "watch.remember") as? Bool != false,
               video.valid, seconds.isFinite, seconds > 0 else { return }
         let record = WatchRecord(video: video, seconds: seconds, watchedAt: .now)
         do { try progress.write(record, profile: profile) }
         catch { historyUnavailable = true; return }
         watchedIDs.insert(video.id)
+        if !related.isEmpty, learnsFromPlayback, WatchInterests.engaged(record),
+           watchedSources.first?.id != video.id {
+            watchedSources.removeAll { $0.id == video.id }
+            let rows = related.prefix(24).filter { $0.id != video.id && $0.accountMetadata != true && $0.valid }
+            if !rows.isEmpty {
+                watchedSources.insert((video.id, rows, .now.advanced(by: .seconds(900))), at: 0)
+                if watchedSources.count > 6 { watchedSources.removeLast() }
+            }
+        }
+        if learnsFromPlayback, (record.finished || WatchInterests.engaged(record)), impressions.forget(video.id) {
+            persist(impressions, key: suggestionKey)
+        }
         if record.finished { finishedIDs.insert(video.id) }
         if history.first?.id == video.id {
             history[0] = record
@@ -351,6 +584,8 @@ final class WatchLibrary: ObservableObject {
         guard let progress else { return }
         do { try progress.remove(id, profile: profile) }
         catch { historyUnavailable = true; return }
+        if impressions.forget(id) { persist(impressions, key: suggestionKey) }
+        watchedSources.removeAll { $0.id == id }
         watchedIDs.remove(id)
         finishedIDs.remove(id)
         history.removeAll { $0.id == id }
@@ -358,6 +593,7 @@ final class WatchLibrary: ObservableObject {
     }
 
     func clearHistory() {
+        forgetInterests()
         guard let progress else { return }
         do { try progress.clear(profile: profile) }
         catch { historyUnavailable = true; return }
@@ -366,12 +602,121 @@ final class WatchLibrary: ObservableObject {
         history = []
     }
 
+    func exportPreferences(breaks: WatchBreakSession, includeMemory: Bool) throws -> Data {
+        var switches = WatchPreferences.defaults
+        for key in WatchPreferences.defaults.keys {
+            if let value = preferences.object(forKey: "watch." + key) as? Bool { switches[key] = value }
+        }
+        let inline = preferences.string(forKey: "watch.inline").flatMap(WatchPreviewMode.init(rawValue:))
+        let shareMemory = includeMemory && switches["remember"] == true && switches["personalized"] == true
+        let memory = shareMemory ? importedInterests.learning(from: recommendationHistory, suggestions: suggestionMemory) : nil
+        return try WatchPreferences(format: "Illucet.Flow.Preferences", version: 1, switches: switches,
+            previews: inline ?? .wifi, topics: topics, playback: playback, downloads: downloadOutput,
+            offline: offline, removeSkippedSegments: removeSkippedSegments, breaks: breaks.enabled,
+            breakMode: breaks.mode, breakMinutes: breaks.minutes, interests: memory?.isEmpty == false ? memory : nil,
+            shortcuts: shortcuts).encoded()
+    }
+
+    func importPreferences(_ archive: WatchPreferences, into target: String, breaks: WatchBreakSession) throws {
+        guard target == profile else { throw WatchPreferences.Failure.profileChanged }
+        try archive.validate()
+        for (key, value) in archive.switches { preferences.set(value, forKey: "watch." + key) }
+        setShortcuts(archive.shortcuts ?? (archive.switches["showFeedActions"] == false ? [.more] : nil))
+        preferences.set(archive.previews.rawValue, forKey: "watch.inline")
+        topics = WatchTopic.allCases.filter(archive.topics.contains)
+        preferences.set(topics.map(\.rawValue), forKey: topicsKey)
+        playback = archive.playback
+        if !canLockSpeed { unlockSpeeds() }
+        saveOfflineDetails = archive.offline.includeDetails
+        removeSkippedSegments = archive.removeSkippedSegments
+        // An old archive without its own output can't supply the exporting
+        // device's preset. Keep this device's independent Flow choice.
+        if let choice = archive.downloads { setDownloadOutput(choice) }
+        breaks.minutes = archive.breakMinutes
+        breaks.mode = archive.breakMode
+        breaks.enabled = archive.breaks
+        if !incognito, let memory = archive.interests {
+            impressions = .init()
+            activity?.removeObject(forKey: suggestionKey)
+            persist(memory, key: interestKey)
+            importedAt = .now
+            preferences.set(importedAt, forKey: interestKey + ".importedAt")
+            importedInterests = memory
+        }
+    }
+
+    func forgetInterests() {
+        homeOpening?.clear()
+        releaseSuggestions()
+        impressions = .init()
+        activity?.removeObject(forKey: suggestionKey)
+        activity?.removeObject(forKey: interestKey)
+        activity?.removeObject(forKey: interestKey + ".importedAt")
+        importedAt = nil
+        importedInterests = .init()
+    }
+
+    func playlistName(_ destination: WatchSaveDestination) -> String? {
+        switch destination {
+        case .saved: "Saved in Illucet"
+        case .local(let id): playlists.first { $0.id == id }?.name
+        case .youtube(let list): "\(list.snippet.title) on YouTube"
+        }
+    }
+
+    func contains(_ id: String, in destination: WatchSaveDestination) -> Bool {
+        switch destination {
+        case .saved: isSaved(id)
+        case .local(let list): playlists.first { $0.id == list }?.videos.contains { $0.id == id } == true
+        case .youtube(let list): engagement.playlistEntries[list.id]?[id] != nil
+        }
+    }
+
+    /// Only a successful, explicit choice changes the session's quick-save target.
+    /// A stale screen must never turn an intended add into a removal, or vice versa.
+    @discardableResult
+    func setSaved(_ add: Bool, video: WatchVideo, in destination: WatchSaveDestination,
+                  account: YouTubeAuthorization) async throws -> String {
+        let session = engagement
+        guard video.valid, let name = playlistName(destination),
+              !session.saving, contains(video.id, in: destination) != add else { throw YouTubeError.invalidResponse }
+        var existing = false
+        switch destination {
+        case .saved:
+            toggleSaved(video)
+        case .local(let id):
+            update(id, video: video, add: add)
+        case .youtube(let list):
+            let owner = list.snippet.channelId
+            guard account.channel?.id == owner, profile == WatchHistoryStore.profile(channel: owner) else {
+                throw YouTubeError.channelChanged
+            }
+            session.saving = true
+            defer { session.saving = false }
+            if add {
+                let entry = try await account.addToPlaylist(list, video: video.id, owner: owner)
+                existing = entry.alreadyPresent
+                session.playlistEntries[list.id, default: [:]][video.id] = entry
+            } else if let entry = session.playlistEntries[list.id]?[video.id] {
+                try await account.removeFromPlaylist(list, video: video.id, owner: owner, entry: entry)
+                session.playlistEntries[list.id]?[video.id] = nil
+            }
+            guard engagement === session, account.channel?.id == owner else { throw YouTubeError.channelChanged }
+        }
+        session.destination = add ? destination : nil
+        if existing { return "Already in \(name)" }
+        return add ? "Saved to \(name)" : "Removed from \(name)"
+    }
+
     func toggleSaved(_ video: WatchVideo) {
         guard video.valid else { return }
-        if isSaved(video.id) { saved.removeAll { $0.id == video.id } }
+        if isSaved(video.id) {
+            saved.removeAll { $0.id == video.id }
+            if engagement.destination == .saved { engagement.destination = nil }
+        }
         else { saved.insert(video, at: 0) }
-        if saved.isEmpty { preferences.removeObject(forKey: savedKey) }
-        else if let data = try? JSONEncoder().encode(saved) { preferences.set(data, forKey: savedKey) }
+        if saved.isEmpty { activity?.removeObject(forKey: savedKey) }
+        else if let data = try? JSONEncoder().encode(saved) { activity?.set(data, forKey: savedKey) }
     }
 
     func enqueue(_ video: WatchVideo, next: Bool = false) {
@@ -387,7 +732,7 @@ final class WatchLibrary: ObservableObject {
         persist(queue, key: queueKey)
     }
 
-    func clearQueue() { queue = []; preferences.removeObject(forKey: queueKey) }
+    func clearQueue() { queue = []; activity?.removeObject(forKey: queueKey) }
 
     @discardableResult
     func createPlaylist(_ name: String, adding video: WatchVideo? = nil) -> UUID? {
@@ -395,6 +740,7 @@ final class WatchLibrary: ObservableObject {
         guard !title.isEmpty, title.count <= 100, video?.valid != false else { return nil }
         let list = WatchPlaylist(id: UUID(), name: title, videos: video.map { [$0] } ?? [])
         playlists.insert(list, at: 0)
+        if video != nil { engagement.destination = .local(list.id) }
         persist(playlists, key: playlistKey)
         return list.id
     }
@@ -404,53 +750,66 @@ final class WatchLibrary: ObservableObject {
         if add {
             guard !playlists[index].videos.contains(where: { $0.id == video.id }) else { return }
             playlists[index].videos.append(video)
-        } else { playlists[index].videos.removeAll { $0.id == video.id } }
+        } else {
+            playlists[index].videos.removeAll { $0.id == video.id }
+            if engagement.destination == .local(id) { engagement.destination = nil }
+        }
         persist(playlists, key: playlistKey)
     }
 
     func deletePlaylist(_ id: UUID) {
         playlists.removeAll { $0.id == id }
+        if engagement.destination == .local(id) { engagement.destination = nil }
         persist(playlists, key: playlistKey)
     }
 
     func hide(_ video: WatchVideo) {
         guard video.valid else { return }
-        feedback.hidden.insert(video.id)
+        var updated = feedback
+        updated.hidden.insert(video.id)
+        if let key = WatchFeed.shortKey(video) {
+            updated.hiddenShorts = (updated.hiddenShorts ?? []).union([WatchFeedback.fingerprint(key)])
+        }
+        feedback = updated
         persist(feedback, key: feedbackKey)
     }
 
-    func block(channel: String) {
+    func block(channel: String, handle: String? = nil) {
         guard YouTubeIdentity.isChannel(channel) else { return }
-        feedback.blockedChannels.insert(channel)
+        var updated = feedback
+        updated.blockedChannels.insert(channel)
+        if let handle, handle.hasPrefix("@"), handle.utf8.count <= 360 {
+            updated.blockedHandles = (updated.blockedHandles ?? []).union([WatchFeedback.fingerprint(handle.lowercased())])
+        }
+        feedback = updated
         persist(feedback, key: feedbackKey)
     }
 
     func resetFeedback() {
         feedback = WatchFeedback()
-        preferences.removeObject(forKey: feedbackKey)
+        activity?.removeObject(forKey: feedbackKey)
     }
 
     func setTopic(_ item: WatchTopic, enabled: Bool) {
         let active = WatchTopic.allCases.filter { $0 == item ? enabled : topics.contains($0) }
         guard !active.isEmpty else { return }
+        if topics != active { homeOpening?.clear() }
         topics = active
         preferences.set(topics.map(\.rawValue), forKey: topicsKey)
     }
 
-    func beginDownload(_ id: String) -> Bool { downloading.insert(id).inserted }
-    func endDownload(_ id: String) { downloading.remove(id) }
 
     /// Only save output choices. Each download gets the current website
     /// preferences, account and network policy at admission time.
-    func setDownloadOutput(_ output: WatchDownloadOptions?) {
-        guard output?.valid != false else { return }
+    func setDownloadOutput(_ output: WatchDownloadOptions) {
+        guard output.valid else { return }
         downloadOutput = output
-        preferences.set(output == nil, forKey: "watch.followDownload")
-        if let downloadOutput { persist(downloadOutput, key: downloadKey) }
-        else { preferences.removeObject(forKey: downloadKey) }
+        persist(downloadOutput, key: downloadKey)
+        preferences.removeObject(forKey: "watch.followDownload")
     }
 
     private func persist<T: Encodable>(_ value: T, key: String) {
+        guard !incognito || key == playbackKey || key == downloadKey || key == "watch.offline" else { return }
         if let data = try? JSONEncoder().encode(value) { preferences.set(data, forKey: key) }
     }
 

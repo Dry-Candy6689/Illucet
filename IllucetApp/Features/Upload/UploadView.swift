@@ -3,7 +3,16 @@ import SwiftUI
 import UniformTypeIdentifiers
 import UserNotifications
 
+struct UploadPage: View {
+    @ObservedObject var uploads: UploadCoordinator
+
+    var body: some View {
+        UploadView(uploads: uploads, account: uploads.publishingAccount)
+    }
+}
+
 struct UploadView: View {
+    @Environment(\.dismiss) private var dismiss
     @EnvironmentObject private var model: IllucetAppModel
     @Environment(\.illucetPalette) private var theme
     @Environment(\.dynamicTypeSize) private var typeSize
@@ -35,7 +44,6 @@ struct UploadView: View {
                             }
                             #endif
                             picker
-                            defaultRow
                             if !uploads.jobs.isEmpty {
                                 Text("Recent uploads").font(.headline).padding(.top, 6)
                                 ForEach(uploads.jobs) { job in
@@ -49,7 +57,6 @@ struct UploadView: View {
                         }
                         .padding(.horizontal, 20).padding(.vertical, 12).illucetContentWidth()
                     }
-                    .tabRootScroll(.upload, model: model)
                     .onChange(of: uploads.focus, initial: true) { _, id in
                         guard let id else { return }
                         Task { @MainActor in
@@ -63,8 +70,12 @@ struct UploadView: View {
             }
             .navigationTitle("Upload")
             .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button("Close", systemImage: "xmark") { dismiss() }
+                        .accessibilityIdentifier("upload.close")
+                }
                 ToolbarItem(placement: .topBarTrailing) {
-                    Button("Upload defaults", systemImage: "slider.horizontal.3") { defaults = true }
+                    Button("Upload settings", systemImage: "slider.horizontal.3") { defaults = true }
                         .accessibilityIdentifier("upload.defaults")
                 }
             }
@@ -104,21 +115,30 @@ struct UploadView: View {
         }
     }
 
-    private var accountRow: some View {
-        Button { connection = true } label: {
+    @ViewBuilder private var accountRow: some View {
+        if let channel = account.channel {
             HStack(spacing: 12) {
-                Image(systemName: account.channel == nil ? "person.crop.circle" : "person.crop.circle.badge.checkmark")
+                Image(systemName: "person.crop.circle.badge.checkmark")
                     .font(.title).foregroundStyle(theme.foregroundAccent)
                     .frame(width: 33, height: 30).accessibilityHidden(true)
                 VStack(alignment: .leading, spacing: 3) {
-                    Text(account.channel?.title ?? "Connect YouTube").font(.headline)
-                    Text(account.channel == nil ? "Separate from Flow and downloads" : "Upload channel")
+                    Text(channel.title).font(.headline)
+                    Text(account.purpose == .watch ? "Using your Flow Google account" : "Upload channel")
                         .font(.caption).foregroundStyle(.secondary)
                 }
-                Spacer()
-                Image(systemName: "chevron.right").font(.footnote.bold()).foregroundStyle(.secondary)
-            }.contentShape(Rectangle())
-        }.buttonStyle(.plain).accessibilityIdentifier("upload.account")
+            }
+            .accessibilityElement(children: .combine)
+            .accessibilityIdentifier("upload.destination")
+        } else {
+            Button { connection = true } label: {
+                HStack(spacing: 12) {
+                    Image(systemName: "person.crop.circle").font(.title).foregroundStyle(theme.foregroundAccent)
+                    Text("Connect YouTube").font(.headline)
+                    Spacer()
+                    Image(systemName: "chevron.right").font(.footnote.bold()).foregroundStyle(.secondary)
+                }.contentShape(Rectangle())
+            }.buttonStyle(.plain).accessibilityIdentifier("upload.account")
+        }
     }
 
     private var picker: some View {
@@ -161,27 +181,6 @@ struct UploadView: View {
                 .strokeBorder(theme.foregroundAccent.opacity(0.5), style: StrokeStyle(lineWidth: 1.5, dash: [6, 5]))
         }
     }
-
-    private var defaultRow: some View {
-        VStack(alignment: .leading, spacing: 12) {
-            Text("Default visibility").font(.headline)
-            VisibilityPicker(options: $uploads.options)
-            Text(visibilityNote(uploads.options)).font(.footnote).foregroundStyle(.secondary)
-            if uploads.options.privacy == .everyone {
-                Toggle("Show share link", isOn: $uploads.options.showPublicLink)
-            }
-            Divider()
-            Button { defaults = true } label: {
-                HStack {
-                    Label("Quick Upload", systemImage: "bolt")
-                    Spacer()
-                    Text(uploads.willSendImmediately ? "On" : "Review first")
-                        .foregroundStyle(.secondary)
-                    Image(systemName: "chevron.right").font(.caption.bold())
-                }.contentShape(Rectangle())
-            }.buttonStyle(.plain).accessibilityIdentifier("upload.quickSettings")
-        }.illucetCard()
-    }
 }
 
 private func visibilityNote(_ options: UploadOptions) -> String {
@@ -207,9 +206,25 @@ struct UploadDefaultsView: View {
     @EnvironmentObject private var model: IllucetAppModel
     @ObservedObject var uploads: UploadCoordinator
     @State private var denied = false
+    @State private var connection = false
+
     var body: some View {
         NavigationStack {
             Form {
+                Section {
+                    Button { connection = true } label: {
+                        HStack {
+                            Label("Accounts", systemImage: "person.crop.circle")
+                            Spacer()
+                            Text(uploads.publishingAccount.channel?.title ?? "Connect YouTube")
+                                .lineLimit(1).foregroundStyle(.secondary)
+                            Image(systemName: "chevron.right").font(.caption.bold()).foregroundStyle(.secondary)
+                        }
+                        .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityIdentifier("upload.accounts")
+                }
                 Section {
                     VisibilityPicker(options: $uploads.options)
                     if uploads.options.privacy == .everyone {
@@ -217,9 +232,9 @@ struct UploadDefaultsView: View {
                     }
                 } header: { Text("Default visibility") } footer: { Text(visibilityNote(uploads.options)) }
                 Section {
-                    Toggle("Quick Upload", isOn: $uploads.options.quickUpload)
+                    Toggle("Quick Upload", isOn: $uploads.quickUploadEnabled)
                         .accessibilityIdentifier("upload.quick")
-                        .onChange(of: uploads.options.quickUpload) { _, enabled in
+                        .onChange(of: uploads.quickUploadEnabled) { _, enabled in
                             if enabled { prepareNotifications() }
                         }
                     Toggle("Made for kids", isOn: $uploads.options.madeForKids)
@@ -248,7 +263,8 @@ struct UploadDefaultsView: View {
                     denied = await model.notifications.authorizationStatus() == .denied
                 }
             }
-            .navigationTitle("Upload defaults").navigationBarTitleDisplayMode(.inline)
+            .sheet(isPresented: $connection) { UploadConnectionView(uploads: uploads) }
+            .navigationTitle("Upload settings").navigationBarTitleDisplayMode(.inline)
             .toolbar { ToolbarItem(placement: .confirmationAction) { Button("Done") { dismiss() } } }
         }
     }

@@ -604,6 +604,10 @@ struct NativeBridgeCharacterizationTests {
 
     private func writeLongGOPVideo(to fileURL: URL, frameCount: Int = 180) async throws {
         let writer = try AVAssetWriter(outputURL: fileURL, fileType: .mp4)
+        try await Self.writeH264Frames(to: writer, frameCount: frameCount)
+    }
+
+    nonisolated static func writeH264Frames(to writer: AVAssetWriter, frameCount: Int) async throws {
         let input = AVAssetWriterInput(
             mediaType: .video,
             outputSettings: [

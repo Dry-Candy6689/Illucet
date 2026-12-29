@@ -1,6 +1,48 @@
 #include "IllucetFFmpegBridgeInternal.h"
 
+#include <libavutil/base64.h>
+#include <libavutil/intreadwrite.h>
+
 #define ILLUCET_ARTWORK_MAX_CHAPTERS 512
+
+// Ogg players read a base64 FLAC PICTURE block from the audio stream's
+// Vorbis comments. A separate image stream would create a video track.
+int illucet_set_ogg_cover(
+    AVStream *audio,
+    const AVCodecParameters *image,
+    const AVPacket *packet
+) {
+    const char *mime = image->codec_id == AV_CODEC_ID_PNG ? "image/png" : "image/jpeg";
+    const int mime_size = (int)strlen(mime);
+    if ((image->codec_id != AV_CODEC_ID_MJPEG && image->codec_id != AV_CODEC_ID_PNG)
+        || image->width <= 0 || image->height <= 0 || !packet->data
+        || packet->size <= 0 || packet->size > ILLUCET_MAX_ARTWORK_BYTES) {
+        return AVERROR_INVALIDDATA;
+    }
+    const int size = 32 + mime_size + packet->size;
+    uint8_t *block = av_malloc(size);
+    if (!block) { return AVERROR(ENOMEM); }
+    AV_WB32(block, 3); // Front cover
+    AV_WB32(block + 4, mime_size);
+    memcpy(block + 8, mime, mime_size);
+    uint8_t *fields = block + 8 + mime_size;
+    AV_WB32(fields, 0); // Empty description
+    AV_WB32(fields + 4, image->width);
+    AV_WB32(fields + 8, image->height);
+    AV_WB32(fields + 12, 24);
+    AV_WB32(fields + 16, 0); // No indexed palette
+    AV_WB32(fields + 20, packet->size);
+    memcpy(fields + 24, packet->data, packet->size);
+    const int capacity = AV_BASE64_SIZE(size);
+    char *encoded = av_malloc(capacity);
+    if (!encoded || !av_base64_encode(encoded, capacity, block, size)) {
+        av_free(block);
+        av_free(encoded);
+        return AVERROR(ENOMEM);
+    }
+    av_free(block);
+    return av_dict_set(&audio->metadata, "METADATA_BLOCK_PICTURE", encoded, AV_DICT_DONT_STRDUP_VAL);
+}
 
 IllucetFFmpegStatus illucet_ffmpeg_attach_artwork(
     const char *media_path,
@@ -17,6 +59,7 @@ IllucetFFmpegStatus illucet_ffmpeg_attach_artwork(
         container != ILLUCET_MEDIA_CONTAINER_MP3
         && container != ILLUCET_MEDIA_CONTAINER_M4A
         && container != ILLUCET_MEDIA_CONTAINER_MP4
+        && container != ILLUCET_MEDIA_CONTAINER_OGG
         && container != ILLUCET_MEDIA_CONTAINER_FLAC
     ) {
         return illucet_error(
@@ -90,6 +133,8 @@ IllucetFFmpegStatus illucet_ffmpeg_attach_artwork(
             && (audio_codec == AV_CODEC_ID_AAC
                 || audio_codec == AV_CODEC_ID_ALAC)
         )
+        || (container == ILLUCET_MEDIA_CONTAINER_OGG
+            && (audio_codec == AV_CODEC_ID_OPUS || audio_codec == AV_CODEC_ID_VORBIS))
         || (container == ILLUCET_MEDIA_CONTAINER_FLAC
             && audio_codec == AV_CODEC_ID_FLAC);
     bool has_video = false;
@@ -181,43 +226,7 @@ IllucetFFmpegStatus illucet_ffmpeg_attach_artwork(
         }
     }
     AVStream *input_artwork = artwork_input.format->streams[artwork_index];
-    AVStream *output_artwork = avformat_new_stream(output, NULL);
-    if (output_artwork == NULL) {
-        status = illucet_error(ILLUCET_FFMPEG_OUT_OF_MEMORY, error, "Cannot allocate artwork output stream");
-        goto cleanup;
-    }
-    int result = avcodec_parameters_copy(output_artwork->codecpar, input_artwork->codecpar);
-    if (result < 0) {
-        status = illucet_av_error(ILLUCET_FFMPEG_PROCESSING_ERROR, error, result, "Cannot copy artwork stream parameters");
-        goto cleanup;
-    }
-    output_artwork->codecpar->codec_tag = 0;
-    output_artwork->time_base = input_artwork->time_base;
-    output_artwork->disposition |= AV_DISPOSITION_ATTACHED_PIC;
-    av_dict_set(&output_artwork->metadata, "title", "Cover", 0);
-    av_dict_set(&output_artwork->metadata, "comment", "Cover (front)", 0);
-    illucet_apply_metadata(
-        output,
-        media_input.format,
-        metadata,
-        container,
-        "Illucet artwork attachment"
-    );
-    result = illucet_write_output_header(
-        output,
-        container,
-        fast_start,
-        false
-    );
-    if (result < 0) {
-        status = illucet_av_error(
-            ILLUCET_FFMPEG_PROCESSING_ERROR,
-            error,
-            result,
-            "Cannot write artwork output header"
-        );
-        goto cleanup;
-    }
+    int result;
     packet = av_packet_alloc();
     if (packet == NULL) {
         status = illucet_error(
@@ -251,21 +260,74 @@ IllucetFFmpegStatus illucet_ffmpeg_attach_artwork(
         );
         goto cleanup;
     }
-    packet->stream_index = output_artwork->index;
-    packet->pts = 0;
-    packet->dts = 0;
-    packet->duration = 0;
-    packet->pos = -1;
-    result = av_interleaved_write_frame(output, packet);
-    av_packet_unref(packet);
+    AVStream *output_artwork = NULL;
+    if (container == ILLUCET_MEDIA_CONTAINER_OGG) {
+        if (stream_map[audio_index] < 0) {
+            status = illucet_error(ILLUCET_FFMPEG_INPUT_ERROR, error, "Missing Ogg audio stream");
+            goto cleanup;
+        }
+        result = illucet_set_ogg_cover(output->streams[stream_map[audio_index]], input_artwork->codecpar, packet);
+        if (result < 0) {
+            status = illucet_av_error(ILLUCET_FFMPEG_PROCESSING_ERROR, error, result, "Cannot encode Ogg cover");
+            goto cleanup;
+        }
+        av_packet_unref(packet);
+    } else {
+        output_artwork = avformat_new_stream(output, NULL);
+        if (output_artwork == NULL) {
+            status = illucet_error(ILLUCET_FFMPEG_OUT_OF_MEMORY, error, "Cannot allocate artwork output stream");
+            goto cleanup;
+        }
+        result = avcodec_parameters_copy(output_artwork->codecpar, input_artwork->codecpar);
+        if (result < 0) {
+            status = illucet_av_error(ILLUCET_FFMPEG_PROCESSING_ERROR, error, result, "Cannot copy artwork stream parameters");
+            goto cleanup;
+        }
+        output_artwork->codecpar->codec_tag = 0;
+        output_artwork->time_base = input_artwork->time_base;
+        output_artwork->disposition |= AV_DISPOSITION_ATTACHED_PIC;
+        av_dict_set(&output_artwork->metadata, "title", "Cover", 0);
+        av_dict_set(&output_artwork->metadata, "comment", "Cover (front)", 0);
+    }
+    illucet_apply_metadata(
+        output,
+        media_input.format,
+        metadata,
+        container,
+        "Illucet artwork attachment"
+    );
+    result = illucet_write_output_header(
+        output,
+        container,
+        fast_start,
+        false
+    );
     if (result < 0) {
         status = illucet_av_error(
             ILLUCET_FFMPEG_PROCESSING_ERROR,
             error,
             result,
-            "Cannot write attached artwork"
+            "Cannot write artwork output header"
         );
         goto cleanup;
+    }
+    if (output_artwork) {
+        packet->stream_index = output_artwork->index;
+        packet->pts = 0;
+        packet->dts = 0;
+        packet->duration = 0;
+        packet->pos = -1;
+        result = av_interleaved_write_frame(output, packet);
+        av_packet_unref(packet);
+        if (result < 0) {
+            status = illucet_av_error(
+                ILLUCET_FFMPEG_PROCESSING_ERROR,
+                error,
+                result,
+                "Cannot write attached artwork"
+            );
+            goto cleanup;
+        }
     }
     if (illucet_progress(job, "artwork", 0.10)) {
         status = illucet_error(ILLUCET_FFMPEG_CANCELLED, error, "Cancelled");

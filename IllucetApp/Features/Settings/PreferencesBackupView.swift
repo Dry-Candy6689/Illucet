@@ -19,9 +19,7 @@ struct PreferencesBackupView: View {
     @State private var document = JSONBackupDocument(data: Data())
     @State private var exporting = false
     @State private var importing = false
-    @State private var pendingBackup: PreferencesBackup?
-    @State private var confirmingImport = false
-    @State private var busy = false
+    @State private var combined = false
     @State private var resultMessage: String?
 
     var body: some View {
@@ -44,10 +42,15 @@ struct PreferencesBackupView: View {
             } footer: {
                 Text("Includes settings and Quick Start presets. Accounts, downloads, history, and folder access stay on this device.")
             }
-            if busy { ProgressView("Importing preferences…") }
+            Section {
+                Button("Save history and preferences", systemImage: "square.and.arrow.up.on.square") {
+                    combined = true
+                }.accessibilityIdentifier("preferences.saveAll")
+            } footer: {
+                Text("One file for Illucet, Flow and the current profile’s watch history. Restore it with Import preferences here or in Flow.")
+            }
             if let resultMessage { Text(resultMessage).foregroundStyle(.secondary).accessibilityIdentifier("preferences.result") }
         }
-        .disabled(busy)
         .settingsFormBackground()
         .navigationTitle("Save & restore preferences")
         .navigationBarTitleDisplayMode(.inline)
@@ -56,34 +59,8 @@ struct PreferencesBackupView: View {
                 if try model.completePreferencesExport(result) { resultMessage = "Preferences saved." }
             } catch { model.alert = .error(error) }
         }
-        .fileImporter(isPresented: $importing, allowedContentTypes: [.json]) { result in
-            do {
-                let url = try result.get()
-                let scoped = url.startAccessingSecurityScopedResource()
-                defer { if scoped { url.stopAccessingSecurityScopedResource() } }
-                let handle = try FileHandle(forReadingFrom: url)
-                defer { try? handle.close() }
-                let data = try handle.read(upToCount: PreferencesBackup.maximumBytes + 1) ?? Data()
-                pendingBackup = try PreferencesBackup.decode(data)
-                confirmingImport = true
-            } catch { model.alert = .error(error) }
-        }
-        .alert("Replace preferences?", isPresented: $confirmingImport) {
-            Button("Import") {
-                guard let backup = pendingBackup else { return }
-                busy = true
-                Task { @MainActor in
-                    defer { busy = false; pendingBackup = nil }
-                    do {
-                        try await model.importPreferences(backup)
-                        resultMessage = "Preferences imported."
-                    } catch { model.alert = .error(error) }
-                }
-            }
-            Button("Cancel", role: .cancel) { pendingBackup = nil }
-        } message: {
-            Text("Replace your current settings and Quick Start presets with this backup?")
-        }
+        .modifier(BackupImporter(kind: .illucet, importing: $importing, message: $resultMessage))
+        .sheet(isPresented: $combined) { CombinedBackupView() }
     }
 }
 
@@ -100,7 +77,7 @@ extension IllucetAppModel {
         return true
     }
 
-    func importPreferences(_ backup: PreferencesBackup) async throws {
+    func importPreferences(_ backup: PreferencesBackup, afterSave: () throws -> Void = {}) async throws {
         guard !startupState.blocksInteraction else { throw PersistenceError.stateNotLoaded }
         // Validate again at the mutation boundary, including programmatic callers.
         let validated = try PreferencesBackup.decode(backup.encoded())
@@ -114,6 +91,14 @@ extension IllucetAppModel {
             updateStatus: updateStatus
         ).applying(to: snapshot)
         try await persistence.save(updated)
+        do {
+            // Keep the previous settings active until the history transaction
+            // has succeeded. Roll back the durable copy if that merge fails.
+            try afterSave()
+        } catch {
+            try await saveSnapshot()
+            throw error
+        }
         settings = importedSettings
         quickStartPresets = validated.presets
         snapshot.settings = importedSettings

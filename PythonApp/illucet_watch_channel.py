@@ -57,11 +57,7 @@ def _count(text):
 
 
 def _art(value):
-    if isinstance(value, str) and (m := re.fullmatch(
-            r"https://yt3\.(?:googleusercontent|ggpht)\.com/((?:ytc/)?[A-Za-z0-9_-]{8,300})"
-            r"(?:=[sw][0-9][a-zA-Z0-9_,=\-]{0,180})?", value)):
-        return m[1]
-    return None
+    return media._watch_avatar(value) if isinstance(value, str) and value.startswith("https://") else None
 
 
 def _link(value):
@@ -182,15 +178,74 @@ def _read_posts(content, owner):
     return list(rows.values())
 
 
-def _home(ie, content):
+def _creator(row):
+    key = row.get("id")
+    name = media._watch_text(row.get("channel") or row.get("title"), 512)
+    if (not name or not isinstance(key, str) or not _CHANNEL.fullmatch(key)
+            or key != row.get("channel_id") or row.get("ie_key") != "YoutubeTab"):
+        return None
+    handle = media._watch_text(row.get("uploader_id"), 360)
+    image = next((art for t in row.get("thumbnails") or []
+                  if isinstance(t, dict) and (art := media._watch_avatar(t.get("url")))), None)
+    return {"id": key, "name": name, "avatarID": image,
+            "handle": handle if handle and handle.startswith("@") and "/" not in handle else None,
+            "followers": media._watch_count(row.get("channel_follower_count")),
+            "videoCount": media._watch_count(row.get("playlist_count"))}
+
+
+def _featured_channels(ie, content, owner, seen):
+    """Only cards in a channel shelf, never bylines, arbitrary links or autoplay suggestions."""
+    if not isinstance(content, dict) or len(seen) >= 48:
+        return []
+    result = []
+    for layout in ("horizontalListRenderer", "expandedShelfContentsRenderer", "verticalListRenderer", "gridRenderer"):
+        items = traverse_obj(content, (layout, "items", {list}))
+        for item in items or []:
+            if not isinstance(item, dict):
+                continue
+            card = item.get("gridChannelRenderer") or item.get("channelRenderer")
+            if not isinstance(card, dict):
+                continue
+            key = card.get("channelId")
+            if (not isinstance(key, str) or not _CHANNEL.fullmatch(key) or key == owner or key in seen
+                    or key != traverse_obj(card, ("navigationEndpoint", "browseEndpoint", "browseId"))):
+                continue
+            try:
+                creator = _creator(ie._extract_channel_renderer(card))
+            except (AttributeError, KeyError, TypeError, ValueError):
+                continue
+            if not creator or creator["id"] != key:
+                continue
+            # Do not display a video count as subscribers when the subscriber count is hidden.
+            subscribers = _text(card.get("subscriberCountText"), 120) or ""
+            videos = _text(card.get("videoCountText"), 120) or ""
+            if (not subscribers or subscribers.startswith("@")) and "subscriber" not in videos.lower():
+                creator["followers"] = None
+            result.append(creator)
+            seen.add(key)
+            if len(seen) >= 48:
+                return result
+    return result
+
+
+def _home(ie, content, owner):
     feature = next(_items(content, "channelVideoPlayerRenderer"), {})
-    rows = []
+    rows, groups = [], []
+    featured_ids = set()
     if feature:
         rows.append({"id": feature.get("videoId"), "title": _text(feature.get("title")),
                      "view_count": _count(feature.get("viewCountText"))})
     for shelf in _items(content, "shelfRenderer"):
+        media._checkpoint()
+        if len(groups) < 12 and (channels := _featured_channels(ie, shelf.get("content"), owner, featured_ids)):
+            groups.append({"title": _text(shelf.get("title"), 400), "after": len(rows), "channels": channels})
+        # Channel shelves can follow the last video we display. No need to fetch another page.
+        if len(rows) >= 36:
+            continue
         title = _text(shelf.get("title"), 140)
         for item in _items(shelf.get("content"), "lockupViewModel"):
+            if len(rows) >= 36:
+                break
             if item.get("contentType") != "LOCKUP_CONTENT_TYPE_VIDEO":
                 continue
             if row := ie._extract_lockup_view_model(item):
@@ -199,9 +254,7 @@ def _home(ie, content):
                     continue
                 row["shelf"] = title
                 rows.append(row)
-        if len(rows) >= 36:
-            break
-    return rows
+    return rows, groups
 
 
 def _follow(ie, item_id, data, ytcfg, query):
@@ -277,7 +330,7 @@ def _channel_extractor(owner, tab, order, extra):
             elif tab == "posts":
                 extra["posts"] = _read_posts(active.get("content"), owner)
             elif tab == "home":
-                extra["featured"] = _home(self, active.get("content"))
+                extra["featured"], extra["featuredChannels"] = _home(self, active.get("content"), owner)
             else:
                 if order != "latest":
                     _sort_grid(self, item_id, data, ytcfg, active, order)
@@ -325,7 +378,8 @@ def watch_channel(request, *, ydl_factory=YoutubeDL):
     result = []
     seen = set()
     shelves = {}
-    for entry in rows:
+    positions = []
+    for index, entry in enumerate(rows):
         if not isinstance(entry, dict):
             continue
         if tab in ("videos", "shorts"):
@@ -340,5 +394,8 @@ def watch_channel(request, *, ydl_factory=YoutubeDL):
             shelves[video["id"]] = entry["shelf"]
         seen.add(video["id"])
         result.append(video)
+        positions.append(index)
+    for group in extra.get("featuredChannels", []):
+        group["after"] = sum(index < group["after"] for index in positions)
     return {"channel": owner, "tab": tab, "sort": order, "playlist": playlist, "items": result, "shelves": shelves,
             "more": more and page < 4 and tab in ("videos", "shorts", "playlist"), **extra}

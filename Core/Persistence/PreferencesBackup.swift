@@ -107,7 +107,7 @@ struct PreferencesBackup: Codable, Equatable, Sendable {
         case invalidFile, unsupportedVersion, tooLarge, invalidValues
         var errorDescription: String? {
             switch self {
-            case .invalidFile: "Choose a Illucet preferences backup."
+            case .invalidFile: "Choose an Illucet preferences backup."
             case .unsupportedVersion: "This backup needs a newer version of Illucet."
             case .tooLarge: "The preferences file exceeds the 1 MB limit."
             case .invalidValues: "The backup contains invalid preferences. Nothing was imported."

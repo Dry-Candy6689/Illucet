@@ -5,6 +5,10 @@ import UIKit
 @MainActor
 final class UploadCoordinator: ObservableObject {
     let account: YouTubeAuthorization
+    private let flowAccount: @MainActor (_ existingJob: Bool) -> YouTubeAuthorization?
+    private var accountChange: AnyCancellable?
+    @Published private var quickFlowGrant: UUID?
+    private static let flowConsentKey = "youtube.upload.quickFlowGrant"
     let files: UploadFiles
     private let sessions: UploadSessions
     private let transfer: any VideoTransferring
@@ -43,7 +47,8 @@ final class UploadCoordinator: ObservableObject {
     init(notifications: UserNotificationService, fixture: Bool = false,
          account: YouTubeAuthorization? = nil, files: UploadFiles? = nil,
          sessions: UploadSessions = .live, transfer: (any VideoTransferring)? = nil,
-         preferences: UserDefaults = .standard) {
+         preferences: UserDefaults = .standard,
+         flowAccount: @escaping @MainActor (_ existingJob: Bool) -> YouTubeAuthorization? = { _ in nil }) {
         self.notifications = notifications
         self.fixture = fixture
         self.account = account ?? YouTubeAuthorization(.upload, storage: fixture ? PreviewAccountStorage() : nil)
@@ -53,8 +58,13 @@ final class UploadCoordinator: ObservableObject {
         continued = !fixture && transfer == nil
             ? ContinuedProcessingController(finishingTime: SystemBackgroundFinishingTime()) : nil
         self.preferences = preferences
+        self.flowAccount = flowAccount
+        if !fixture {
+            quickFlowGrant = preferences.string(forKey: Self.flowConsentKey).flatMap(UUID.init(uuidString:))
+        }
         options = !fixture ? preferences.data(forKey: "youtube.upload.options")
             .flatMap { try? JSONDecoder().decode(UploadOptions.self, from: $0) } ?? .init() : .init()
+        accountChange = self.account.objectWillChange.sink { [weak self] in self?.objectWillChange.send() }
         self.transfer.receive = { [weak self] event in self?.receive(event) }
         #if DEBUG
         if fixture && ProcessInfo.processInfo.arguments.contains("--ui-upload-receipts") {
@@ -66,6 +76,54 @@ final class UploadCoordinator: ObservableObject {
 
     var canImport: Bool { (started || fixture) && !storageBlocked && !restoring && draft == nil && !importing }
     var busy: Bool { restoring || importing || draft != nil || jobs.contains { $0.state.active } }
+
+    /// Preserve an explicit upload destination. A read-only login or a feed
+    /// session never confers permission to upload.
+    var publishingAccount: YouTubeAuthorization {
+        guard account.channel == nil, !account.connecting, !account.storageFailed,
+              let flow = flowAccount(false), flow.purpose == .watch, flow.allowsActions,
+              flow.channel != nil, !flow.connecting, !flow.storageFailed else { return account }
+        return flow
+    }
+
+    /// A backup can change visibility or audience. Never carry a previous
+    /// opt-in over to different upload defaults, even on a hidden account.
+    func restoreDefaults(_ defaults: UploadOptions) {
+        var imported = defaults
+        imported.quickUpload = false
+        var current = options
+        current.quickUpload = false
+        guard imported != current else { return }
+        quickFlowGrant = nil
+        if !fixture { preferences.removeObject(forKey: Self.flowConsentKey) }
+        options = imported
+    }
+
+    var quickUploadEnabled: Bool {
+        get {
+            let destination = publishingAccount
+            if destination.purpose == .upload { return options.quickUpload }
+            return quickFlowGrant != nil && quickFlowGrant == destination.authorizationID
+        }
+        set {
+            let destination = publishingAccount
+            if destination.purpose == .upload {
+                options.quickUpload = newValue
+            } else {
+                quickFlowGrant = newValue ? destination.authorizationID : nil
+                if !fixture { preferences.set(quickFlowGrant?.uuidString, forKey: Self.flowConsentKey) }
+            }
+        }
+    }
+
+    private func authorization(for job: YouTubeUpload) -> YouTubeAuthorization? {
+        let fromFlow = job.usesFlowAccount == true
+        guard let owner = fromFlow ? flowAccount(true) : account,
+              !owner.connecting, !owner.storageFailed, owner.channel?.id == job.channelID,
+              fromFlow ? owner.purpose == .watch && owner.allowsActions : owner.purpose == .upload
+        else { return nil }
+        return owner
+    }
 
     func start() {
         guard !fixture, !started, !restoring else { return }
@@ -89,7 +147,7 @@ final class UploadCoordinator: ObservableObject {
             for job in jobs where job.state == .sending {
                 do {
                     guard let location = try sessions.get(job.id) else { throw UploadIssue.receipt }
-                    guard account.channel?.id == job.channelID else { throw UploadIssue.signIn }
+                    guard authorization(for: job) != nil else { throw UploadIssue.signIn }
                     expected[UploadAttempt(job)] = try ExpectedUploadRequest(job: job, session: location)
                 } catch {
                     interrupt(job, issue: error as? UploadIssue ?? .session, notify: false)
@@ -108,9 +166,13 @@ final class UploadCoordinator: ObservableObject {
     }
 
     func submit(_ draft: UploadDraft, channelID: String) throws {
-        guard !fixture, account.channel?.id == channelID, account.purpose == .upload else { throw YouTubeError.signIn }
+        let destination = publishingAccount
+        guard !fixture, !destination.connecting, !destination.storageFailed, destination.channel?.id == channelID,
+              destination.purpose == .upload || destination.allowsActions else { throw YouTubeError.signIn }
         guard started, !restoring, !storageBlocked, !jobs.contains(where: { $0.id == draft.id }) else { throw UploadIssue.disk }
-        let job = try YouTubeUpload(draft: draft, channelID: channelID)
+        var job = try YouTubeUpload(draft: draft, channelID: channelID)
+        if destination.purpose == .watch { job.usesFlowAccount = true }
+        guard authorization(for: job) === destination else { throw YouTubeError.signIn }
         try commit([job] + jobs)
         self.draft = nil
         focus = job.id
@@ -125,7 +187,7 @@ final class UploadCoordinator: ObservableObject {
     private func retry(_ id: UUID, delay: TimeInterval = 0) {
         guard !fixture, !storageBlocked, !restoring, var job = jobs.first(where: { $0.id == id }),
               job.state == .interrupted else { return }
-        guard account.channel?.id == job.channelID else { issue = .signIn; return }
+        guard authorization(for: job) != nil else { issue = .signIn; return }
         let renew = job.issue == .signIn
         job.attempt = UUID()
         job.state = .preparing
@@ -149,8 +211,8 @@ final class UploadCoordinator: ObservableObject {
 
     func forgetChannel() {
         guard !busy else { return }
-        let old = jobs
-        do { try commit([]) } catch { issue = .disk; return }
+        let old = jobs.filter { $0.usesFlowAccount != true }
+        do { try commit(jobs.filter { $0.usesFlowAccount == true }) } catch { issue = .disk; return }
         old.forEach { clean($0) }
         options.quickUpload = false
     }
@@ -206,10 +268,18 @@ final class UploadCoordinator: ObservableObject {
 
     private func launch(_ input: YouTubeUpload, renew: Bool) async throws {
         var job = input
+        guard let account = authorization(for: job), let grant = account.authorizationID else { throw YouTubeError.signIn }
+        func verifyOwner() throws {
+            guard account.authorizationID == grant, authorization(for: input) === account else {
+                throw YouTubeError.signIn
+            }
+        }
         let token = try await account.accessToken(for: job.channelID, renew: renew)
         guard current(job) else { return }
+        try verifyOwner()
         guard try await account.api.channel(token: token).id == job.channelID else { throw YouTubeError.channelChanged }
         guard current(job) else { return }
+        try verifyOwner()
 
         let location: URL
         var delay: TimeInterval = 0
@@ -247,6 +317,7 @@ final class UploadCoordinator: ObservableObject {
             files.removeBody(job.id, attempt: attempt)
             return
         }
+        try verifyOwner()
         var request = try YouTubeUploadProtocol.transfer(source, session: location, token: token, offset: offset)
         request.allowsCellularAccess = job.options.allowCellular
         job.state = .sending
@@ -385,21 +456,32 @@ final class UploadCoordinator: ObservableObject {
     }
 
     func refreshProcessing() async {
-        guard !fixture, let channel = account.channel, !refreshing else { return }
-        let pending = jobs.filter { $0.channelID == channel.id && $0.state == .processing }
-        let ids = pending.compactMap(\.videoID).filter(YouTubeIdentity.isVideo)
-        guard !ids.isEmpty else { return }
+        guard !fixture, !refreshing else { return }
         refreshing = true
         defer { refreshing = false }
+        let pending = jobs.filter { $0.state == .processing }
+        for group in Dictionary(grouping: pending, by: { $0.usesFlowAccount == true }).values {
+            guard let job = group.first(where: { authorization(for: $0) != nil }),
+                  let owner = authorization(for: job) else { continue }
+            await refreshProcessing(group.filter { $0.channelID == job.channelID }, using: owner)
+        }
+    }
+
+    private func refreshProcessing(_ pending: [YouTubeUpload], using account: YouTubeAuthorization) async {
+        let ids = pending.compactMap(\.videoID).filter(YouTubeIdentity.isVideo)
+        guard let channel = account.channel, let grant = account.authorizationID, !ids.isEmpty else { return }
         struct Videos: Decodable { let items: [YouTubeUploadReceipt] }
         do {
             let token = try await account.accessToken(for: channel.id)
+            guard account.authorizationID == grant, let job = pending.first, authorization(for: job) === account else { return }
             let videos = try await account.api.list(Videos.self, "videos", [
                 "id": ids.joined(separator: ","), "part": "snippet,status",
                 "fields": "items(id,snippet/channelId,status(privacyStatus,uploadStatus,embeddable))"
             ], token: token)
             for receipt in videos.items {
-                if var job = jobs.first(where: { $0.videoID == receipt.id && $0.state == .processing }) {
+                if var job = jobs.first(where: {
+                    $0.videoID == receipt.id && $0.state == .processing && authorization(for: $0) === account
+                }) {
                     try job.apply(receipt)
                     save(job)
                 }

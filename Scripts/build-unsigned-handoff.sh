@@ -14,6 +14,18 @@ SIMULATOR_DERIVED_DATA="${ILLUCET_SIMULATOR_DERIVED_DATA:-/private/tmp/IllucetUn
 
 mkdir -p "${OUTPUT_DIR}"
 
+PACKAGE_ROOT="$(mktemp -d /private/tmp/IllucetPayload.XXXXXX)"
+cleanup() {
+    /bin/rm -rf -- "${PACKAGE_ROOT}"
+}
+trap cleanup EXIT
+
+# Use the same startup imports for local and CI handoffs. Keep the host
+# toolchain outside Payload and remove it with the temporary staging area.
+if [[ -z "${ILLUCET_STARTUP_PYTHON:-}" ]]; then
+    ILLUCET_STARTUP_PYTHON="$("$SCRIPT_DIR/build-startup-python.sh" "$PACKAGE_ROOT/HostPython")"
+fi
+
 DEVICE_LOG="${OUTPUT_DIR}/BuildLog.txt"
 SIMULATOR_LOG="${OUTPUT_DIR}/SimulatorBuildLog.txt"
 
@@ -23,6 +35,10 @@ env DEVELOPER_DIR="${DEVELOPER_DIR}" \
     -scheme Illucet \
     -configuration Release \
     ENABLE_CODE_COVERAGE=NO \
+    DEPLOYMENT_POSTPROCESSING=YES \
+    STRIP_INSTALLED_PRODUCT=YES \
+    STRIP_STYLE=all \
+    ILLUCET_STARTUP_PYTHON="$ILLUCET_STARTUP_PYTHON" \
     -destination 'generic/platform=iOS' \
     -derivedDataPath "${DEVICE_DERIVED_DATA}" \
     DEVELOPMENT_TEAM='' \
@@ -42,15 +58,22 @@ if codesign -dv "${DEVICE_APP}" >/dev/null 2>&1; then
     exit 1
 fi
 
+# An empty team lets Xcode infer a local App ID prefix even for ad hoc
+# simulator binaries. Use a neutral prefix for this simulator export only.
 env DEVELOPER_DIR="${DEVELOPER_DIR}" \
     xcodebuild \
     -project "${PROJECT_DIR}/IllucetApp.xcodeproj" \
     -scheme Illucet \
     -configuration Release \
     ENABLE_CODE_COVERAGE=NO \
+    DEPLOYMENT_POSTPROCESSING=YES \
+    STRIP_INSTALLED_PRODUCT=YES \
+    STRIP_STYLE=all \
+    ILLUCET_STARTUP_PYTHON="$ILLUCET_STARTUP_PYTHON" \
     -destination 'generic/platform=iOS Simulator' \
     -derivedDataPath "${SIMULATOR_DERIVED_DATA}" \
-    DEVELOPMENT_TEAM='' \
+    DEVELOPMENT_TEAM=0000000000 \
+    CODE_SIGN_STYLE=Manual \
     CODE_SIGNING_ALLOWED=YES \
     CODE_SIGN_IDENTITY=- \
     ARCHS=arm64 \
@@ -71,18 +94,16 @@ if ! codesign -dv "$SIMULATOR_APP" 2>&1 | grep -Fx 'Signature=adhoc' >/dev/null 
     exit 1
 fi
 
+for bundle in "$DEVICE_APP" "$SIMULATOR_APP"; do
+    "$ILLUCET_STARTUP_PYTHON" -ISB "$SCRIPT_DIR/prune-python-runtime.py" --verify-startup "$bundle"
+done
+
 python3 "${PROJECT_DIR}/Scripts/verify-runtime-licenses.py" --bundle "${DEVICE_APP}"
 python3 "${PROJECT_DIR}/Scripts/verify-runtime-licenses.py" --bundle "${SIMULATOR_APP}"
 
 /bin/rm -rf -- "${OUTPUT_DIR}/Illucet.app" "${OUTPUT_DIR}/IllucetApp.xcodeproj"
 /usr/bin/ditto "${DEVICE_APP}" "${OUTPUT_DIR}/Illucet.app"
 /usr/bin/ditto "${PROJECT_DIR}/IllucetApp.xcodeproj" "${OUTPUT_DIR}/IllucetApp.xcodeproj"
-
-PACKAGE_ROOT="$(mktemp -d /private/tmp/IllucetPayload.XXXXXX)"
-cleanup() {
-    /bin/rm -rf -- "${PACKAGE_ROOT}"
-}
-trap cleanup EXIT
 
 mkdir -p "${PACKAGE_ROOT}/Payload"
 /usr/bin/ditto "${DEVICE_APP}" "${PACKAGE_ROOT}/Payload/Illucet.app"

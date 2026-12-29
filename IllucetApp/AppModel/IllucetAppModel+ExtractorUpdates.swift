@@ -6,13 +6,14 @@ extension IllucetAppModel {
         [.checking, .installing, .testing].contains(updateStatus.state)
     }
 
-    func refreshExtractorStatus() async {
+    func refreshExtractorStatus(restoring saved: UpdateStatus? = nil) async {
         guard !extractorUpdateBusy else { return }
         let previous = updateStatus
         do {
-            let refreshed: UpdateStatus
+            var refreshed: UpdateStatus
             if try await runtime.hasInstalledPackages() {
                 refreshed = try await updateService.refreshed(previous, runtime: runtime)
+                if let saved { refreshed.restoreInstalledOffer(from: saved, channel: settings.updateChannel) }
             } else {
                 var bundled = previous.reconciledWithBundledRuntime
                 bundled.activeCertifiVersion = DependencyVersions.certifi
@@ -54,17 +55,28 @@ extension IllucetAppModel {
             extractorUpdateCheckID = nil
             extractorUpdateCheckIsAutomatic = false
             guard updateStatus.state == .checking else { return }
-            if settings.updateChannel == channel {
-                updateStatus = result
-                if settings.notifyUpdates, result.state == .updateAvailable,
-                   let version = result.availableRelease?.version {
-                    await notifications.notifyUpdate(version: version)
-                }
-            } else {
-                updateStatus.invalidateCheck()
-            }
-            scheduleSave()
+            await finishExtractorCheck(result, for: channel)
         }
+    }
+
+    func finishExtractorCheck(_ result: UpdateStatus, for channel: UpdateChannel) async {
+        guard settings.updateChannel == channel else {
+            updateStatus.invalidateCheck()
+            scheduleSave()
+            return
+        }
+        updateStatus = result
+        guard settings.notifyUpdates, result.state == .updateAvailable,
+              let offer = result.availableRelease, offer.channel == channel else {
+            scheduleSave()
+            return
+        }
+        // iOS can suspend the app as soon as it delivers the banner. Save the
+        // offer first, then make sure it still applies after the suspension point.
+        await persistImmediately()
+        guard settings.notifyUpdates, settings.updateChannel == channel,
+              updateStatus.state == .updateAvailable, updateStatus.availableRelease == offer else { return }
+        await notifications.notifyUpdate(version: offer.version)
     }
 
     func checkForUpdatesIfDue(now: Date = .now) {

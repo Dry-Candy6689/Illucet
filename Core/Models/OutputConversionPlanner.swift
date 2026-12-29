@@ -213,8 +213,13 @@ enum OutputConversionPlanner {
         ) else {
             let target = originalAudioContainer(
                 codec: sourceCodec,
-                source: sourceContainer(for: source)
+                source: sourceContainer(for: source),
+                embedArtwork: configuration.thumbnailBehavior.embeds
             )
+            if configuration.thumbnailBehavior.embeds,
+               !ConversionCapabilityMatrix.supportsArtwork(codec: sourceCodec, container: target.choice) {
+                throw OutputCompatibilityError.incompatibleContainer(unsupportedAudioCover)
+            }
             return OutputPlan(
                 mode: .audioOnly,
                 containerChoice: target.choice,
@@ -236,7 +241,7 @@ enum OutputConversionPlanner {
                 expectedAudioBitRate: nil,
                 expectedVideoStreams: 0 ... 0,
                 expectedAudioStreams: 1 ... 1,
-                requireArtwork: false,
+                requireArtwork: configuration.thumbnailBehavior.embeds,
                 requiresApplePlayback: isApplePlaybackContainer(
                     target.container
                 )
@@ -250,6 +255,9 @@ enum OutputConversionPlanner {
             throw OutputCompatibilityError.incompatibleContainer(
                 "\(configuration.audioCodec.rawValue) cannot be encoded in \(choice.rawValue)."
             )
+        }
+        if OutputCapabilityMatrix.hasIncompatibleAudioCover(configuration) {
+            throw OutputCompatibilityError.incompatibleContainer(unsupportedAudioCover)
         }
         let container = OutputCapabilityMatrix.mediaContainer(choice)
         let settings = audioSettings(
@@ -497,9 +505,12 @@ enum OutputConversionPlanner {
         )
     }
 
+    static let unsupportedAudioCover = "This audio format can’t embed cover art. Choose a different audio source, convert to M4A or MP3, or turn off embedding."
+
     private static func originalAudioContainer(
         codec: MediaCodec?,
-        source: MediaContainer?
+        source: MediaContainer?,
+        embedArtwork: Bool
     ) -> (
         choice: OutputContainerChoice,
         container: MediaContainer,
@@ -513,7 +524,11 @@ enum OutputConversionPlanner {
         case MediaCodec.flac.rawValue:
             return (.flac, .flac, "flac")
         case MediaCodec.opus.rawValue, MediaCodec.vorbis.rawValue:
-            if source == .ogg {
+            // An Ogg wrapper can carry cover art without re-encoding WebM audio.
+            if embedArtwork && codec == .opus {
+                return (.opus, .ogg, "opus")
+            }
+            if embedArtwork || source == .ogg {
                 return (.ogg, .ogg, "ogg")
             }
             return (.webm, .webM, "webm")

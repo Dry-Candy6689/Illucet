@@ -1317,6 +1317,36 @@ struct DownloadCoordinatorTests {
     }
 
     @Test
+    func flowCancelRemovesOwnPartialEvenWhenMainQueueKeepsFiles() async throws {
+        let processor = CoordinatorTypedCancellationProcessor()
+        let harness = try CoordinatorHarness(network: .fixtureWiFi,
+            extractor: CoordinatorScriptedExtractor(results: [.success(DeveloperFixtures.media)]),
+            processor: processor)
+        defer { harness.finish() }
+        var settings = AppSettings.defaults
+        settings.keepTemporaryFilesAfterFailure = true
+        await harness.configure(settings)
+        let flowID = UUID()
+        let job = try await harness.coordinator.enqueue(metadata: DeveloperFixtures.media,
+            configuration: Self.configuration, extractorVersion: "fixture", flowDownloadID: flowID)
+        #expect(job.id == flowID && job.relativeOutputDirectory == "Flow")
+        try await waitUntil { await processor.hasStarted }
+        let partial = try harness.writeTemporarySource(jobID: flowID, filename: "partial", data: Data("half".utf8))
+        let other = UUID()
+        let untouched = try harness.writeTemporarySource(jobID: other, filename: "partial", data: Data("keep".utf8))
+        defer { try? FileManager.default.removeItem(at: untouched.deletingLastPathComponent()) }
+        await harness.coordinator.cancelAll(includingFlow: false)
+        #expect(!harness.recorder.jobs(flowID).contains { $0.state == .cancelled })
+        #expect(FileManager.default.fileExists(atPath: partial.path))
+        #expect(await harness.coordinator.discardFlowTransfer(flowID))
+        #expect(await processor.hasFinished)
+        #expect(!harness.temporaryRootExists(jobID: flowID))
+        #expect(harness.recorder.history(flowID).isEmpty)
+        #expect(await harness.coordinator.currentJob(flowID) == nil)
+        #expect(try Data(contentsOf: untouched) == Data("keep".utf8))
+    }
+
+    @Test
     func nativeProcessingCancellationStaysCancelledWithoutFailureHistory() async throws {
         let processor = CoordinatorTypedCancellationProcessor()
         let harness = try CoordinatorHarness(
@@ -1558,6 +1588,60 @@ struct DownloadCoordinatorTests {
         let verification = await processor.verificationSnapshot()
         #expect(verification.probes.isEmpty)
         #expect(verification.processes.isEmpty)
+    }
+
+    @Test(arguments: [true, false], [true, false])
+    func originalAudioPublishesEmbeddedCover(opus: Bool, chapters: Bool) async throws {
+        let source = DeveloperFixtures.media
+        let id = opus ? "251" : "140"
+        let metadata = MediaMetadata(canonicalURL: source.canonicalURL, videoID: source.videoID,
+            title: "Original audio fixture", channel: nil, uploader: nil, durationSeconds: 2,
+            uploadDate: nil, description: nil, isLive: false, liveStatus: nil,
+            thumbnails: [.init(url: URL(string: "https://fixture.invalid/cover.png")!, width: 32, height: 18, id: "cover")],
+            chapters: chapters ? [.init(title: "First", startTimeSeconds: 0, endTimeSeconds: 1),
+                                  .init(title: "Second", startTimeSeconds: 1, endTimeSeconds: 2)] : [],
+            subtitles: [], formats: source.formats.filter { $0.formatID == id })
+        let processor = NativeFFmpegMediaProcessor()
+        let payload = try await MediaConversionTests().audioSourceFixture(opus: opus)
+        let harness = try CoordinatorHarness(network: .fixtureWiFi,
+            extractor: CoordinatorScriptedExtractor(results: [.success(metadata)]),
+            resolver: CoordinatorRoleAwareResolver(exposesExactBytes: false),
+            downloader: CoordinatorDownloader(payload: payload), processor: processor)
+        defer { harness.finish() }
+        await harness.configure()
+        var configuration = OutputCapabilityMatrix.selectingMode(.audioOnly, in: AppSettings.defaults.configuration())
+        configuration.audioCodec = opus ? .original : .automatic
+        configuration.thumbnailBehavior = opus ? .embed : .separateAndEmbed
+        configuration.cropArtworkSquare = opus || chapters
+        FormatSelection.applyAutomaticSelection(to: &configuration, metadata: metadata)
+        let job = try await harness.enqueue(metadata: metadata, configuration: configuration)
+        try await waitUntil {
+            harness.recorder.jobs(job.id).contains { [.completed, .failed, .needsAttention].contains($0.state) }
+        }
+        let completed = try #require(harness.recorder.jobs(job.id).last)
+        try #require(completed.state == .completed, "\(completed.errorMessage ?? "Incomplete")")
+        let file = try #require(completed.outputURL)
+        #expect(file.pathExtension == (opus ? "opus" : "m4a"))
+        let files = try FileManager.default.contentsOfDirectory(at: file.deletingLastPathComponent(),
+            includingPropertiesForKeys: nil, options: .skipsHiddenFiles)
+        #expect(files.map(\.pathExtension).sorted() == (opus ? ["opus"] : ["m4a", "png"]))
+        let probe = try await processor.probeFullyDecoding(file)
+        #expect(probe.audioStreamCount == 1 && probe.videoStreamCount == 0)
+        #expect(probe.chapters.count == (chapters ? 2 : 0))
+        #expect(probe.streams.first { $0.kind == .audio }?.codecName == (opus ? "opus" : "aac"))
+        #expect(probe.verificationEvidence?.fullDecodePerformed == true)
+        #expect(abs((probe.durationSeconds ?? 0) - 2) < 0.1)
+        let covers = probe.streams.filter { $0.disposition.attachedPicture }
+        #expect(covers.count == 1)
+        #expect(covers.first?.video?.width == (configuration.cropArtworkSquare ? 18 : 32))
+        #expect(covers.first?.video?.height == 18)
+        if !opus {
+            let png = try #require(files.first { $0.pathExtension == "png" })
+            let image = try #require(CGImageSourceCreateWithURL(png as CFURL, nil))
+            let bitmap = try #require(CGImageSourceCreateImageAtIndex(image, 0, nil))
+            #expect(bitmap.width == 32 && bitmap.height == 18)
+        }
+        #expect(!harness.temporaryRootExists(jobID: job.id))
     }
 
     @Test
@@ -1853,10 +1937,10 @@ struct DownloadCoordinatorTests {
         configuration = OutputCapabilityMatrix.normalized(configuration)
         let job = try await harness.enqueue(configuration: configuration)
 
+        // The recorder receives the terminal job and history as separate events.
         try await waitUntil {
-            harness.recorder.jobs(job.id).contains {
-                $0.state == .completed
-            }
+            harness.recorder.jobs(job.id).contains { $0.state == .completed }
+                && !harness.recorder.history(job.id).isEmpty
         }
         let completed = try #require(
             harness.recorder.jobs(job.id).last { $0.state == .completed }
@@ -1906,10 +1990,10 @@ struct DownloadCoordinatorTests {
         configuration = OutputCapabilityMatrix.normalized(configuration)
         let job = try await harness.enqueue(configuration: configuration)
 
+        // The recorder receives the terminal job and history as separate events.
         try await waitUntil {
-            harness.recorder.jobs(job.id).contains {
-                $0.state == .completed
-            }
+            harness.recorder.jobs(job.id).contains { $0.state == .completed }
+                && !harness.recorder.history(job.id).isEmpty
         }
         let completed = try #require(
             harness.recorder.jobs(job.id).last { $0.state == .completed }
@@ -2846,6 +2930,7 @@ struct DownloadCoordinatorTests {
         #expect(failed.state == .failed)
         let originalURL = try #require(failed.outputURL)
         let originalBytes = try Data(contentsOf: originalURL)
+        try await waitUntil { !first.recorder.history(queued.id).isEmpty }
         let record = try #require(first.recorder.history(queued.id).last)
         #expect(record.publicationReceipts?.first { $0.destination == .files }?.state == .committed)
         #expect(record.publicationReceipts?.first { $0.destination == .photos }?.failureCode == "photos_permission_denied")
@@ -4399,7 +4484,7 @@ private final class CoordinatorThumbnailURLProtocol: URLProtocol {
 
     override func startLoading() {
         let data = Data(
-            base64Encoded:
+            base64Encoded: request.url?.path == "/cover.png" ? "iVBORw0KGgoAAAANSUhEUgAAACAAAAASCAIAAAC1qksFAAAAH0lEQVR4nGNwaDhAU8QwasGoBaMWjFowasGoBfSwAADzYWAuWYk6eAAAAABJRU5ErkJggg==" :
                 "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII="
         )!
         let response = HTTPURLResponse(
@@ -5543,6 +5628,10 @@ private final class CoordinatorCountingResolver:
 }
 
 private actor CoordinatorDownloader: StreamDownloading {
+    let payload: Data
+
+    init(payload: Data = Data("fixture".utf8)) { self.payload = payload }
+
     func download(
         _ stream: ResolvedStream,
         jobID: UUID,
@@ -5553,15 +5642,16 @@ private actor CoordinatorDownloader: StreamDownloading {
             at: destinationURL.deletingLastPathComponent(),
             withIntermediateDirectories: true
         )
-        try Data("fixture".utf8).write(to: destinationURL)
+        try payload.write(to: destinationURL)
+        let count = Int64(payload.count)
         progress(
             StreamTransferProgress(
                 jobID: jobID,
                 streamID: stream.formatID,
-                bytesWritten: 7,
-                totalBytesWritten: 7,
-                totalBytesExpected: 7,
-                instantaneousBytesPerSecond: 7
+                bytesWritten: count,
+                totalBytesWritten: count,
+                totalBytesExpected: count,
+                instantaneousBytesPerSecond: Double(count)
             )
         )
         return destinationURL

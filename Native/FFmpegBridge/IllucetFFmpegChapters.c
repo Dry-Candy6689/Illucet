@@ -159,8 +159,23 @@ IllucetFFmpegStatus illucet_ffmpeg_write_chapters(
     if (status != ILLUCET_FFMPEG_OK) {
         goto cleanup;
     }
+    // Ogg exposes its picture comment as a synthetic video stream on read.
+    // Restore the comment when remuxing an audio file with chapters.
+    int ogg_cover = -1;
+    bool has_cover = false;
     for (unsigned int index = 0; index < input.format->nb_streams; index++) {
         AVStream *source = input.format->streams[index];
+        if (source->disposition & AV_DISPOSITION_ATTACHED_PIC) {
+            has_cover = true;
+            if (request->container == ILLUCET_MEDIA_CONTAINER_OGG) {
+                if (ogg_cover >= 0) {
+                    status = illucet_error(ILLUCET_FFMPEG_INPUT_ERROR, error, "Multiple Ogg covers are unsupported");
+                    goto cleanup;
+                }
+                ogg_cover = (int)index;
+                continue;
+            }
+        }
         AVStream *destination = avformat_new_stream(output, NULL);
         if (destination == NULL) {
             status = illucet_error(
@@ -187,6 +202,14 @@ IllucetFFmpegStatus illucet_ffmpeg_write_chapters(
         destination->time_base = source->time_base;
         destination->disposition = source->disposition;
         av_dict_copy(&destination->metadata, source->metadata, 0);
+    }
+    if (ogg_cover >= 0) {
+        AVStream *image = input.format->streams[ogg_cover];
+        if (output->nb_streams != 1 || output->streams[0]->codecpar->codec_type != AVMEDIA_TYPE_AUDIO
+            || illucet_set_ogg_cover(output->streams[0], image->codecpar, &image->attached_pic) < 0) {
+            status = illucet_error(ILLUCET_FFMPEG_INPUT_ERROR, error, "Cannot preserve Ogg cover");
+            goto cleanup;
+        }
     }
     illucet_apply_metadata(
         output,
@@ -255,7 +278,7 @@ IllucetFFmpegStatus illucet_ffmpeg_write_chapters(
         output,
         request->container,
         request->fast_start,
-        true
+        !has_cover
     );
     if (result < 0) {
         status = illucet_av_error(
@@ -281,7 +304,12 @@ IllucetFFmpegStatus illucet_ffmpeg_write_chapters(
             status = illucet_error(ILLUCET_FFMPEG_CANCELLED, error, "Cancelled");
             goto cleanup;
         }
+        if (packet->stream_index == ogg_cover) {
+            av_packet_unref(packet);
+            continue;
+        }
         AVStream *source = input.format->streams[packet->stream_index];
+        if (ogg_cover >= 0) { packet->stream_index = 0; }
         AVStream *destination = output->streams[packet->stream_index];
         int64_t timestamp = illucet_packet_timestamp(packet);
         AVRational time_base = source->time_base;

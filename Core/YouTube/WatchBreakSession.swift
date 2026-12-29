@@ -5,14 +5,14 @@ import Foundation
 /// an explicit "quiet today" choice survive termination. No video IDs are needed.
 @MainActor
 final class WatchBreakSession: ObservableObject {
-    enum Mode: String, CaseIterable {
+    enum Mode: String, CaseIterable, Codable, Sendable {
         case reminder, hideRecommendations
     }
     enum Status: Equatable {
         case counting, reminder, hidden, quietUntil(Date)
     }
 
-    static let intervals = [15, 30, 45, 60, 90, 120, 180, 240, 300, 360]
+    nonisolated static let intervals = [15, 30, 45, 60, 90, 120, 180, 240, 300, 360]
     @Published private(set) var status = Status.counting
     @Published var enabled: Bool {
         didSet {

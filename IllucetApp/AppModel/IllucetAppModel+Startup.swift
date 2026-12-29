@@ -23,14 +23,25 @@ extension IllucetAppModel {
         let restored = IllucetAppPersistedState.restoring(snapshot, resolver: outputResolver)
         lastPreferencesExportAt = snapshot.lastPreferencesExportAt
         settings = restored.settings
+        if watchPreferences.bool(forKey: "watch.followDownload") {
+            watchLibrary.setDownloadOutput(.fromLegacyDefaults(settings.configuration()))
+        }
         // A notification can arrive while storage is opening. A launch
         // preference must never replace a more specific incoming destination.
-        if selectedTab == .download && !(fixtureMode && ProcessInfo.processInfo.arguments.contains("--ui-polish-reset")) {
+        if selectedTab == .download && !presentsUpload && !(fixtureMode && ProcessInfo.processInfo.arguments.contains("--ui-polish-reset")) {
             switch settings.startPage ?? .download {
             case .download: break
-            case .upload: selectedTab = .upload
+            case .upload: presentsUpload = backupSceneID == nil
             case .watch: selectedTab = .watch
             }
+        }
+        // Bring up the runtime and network monitor during restoration.
+        // Only foreground Home may prepare its restored opening.
+        if (selectedTab == .watch && !fixtureMode || WatchBrowser.liveShelf),
+           UIApplication.shared.applicationState != .background {
+            Task(priority: .userInitiated) { [runtime] in await AdaptivePlaybackEngine.prime(runtime) }
+            watchSessions.current.browser.beginPathObservation()
+            beginForegroundHome()
         }
         await sponsorBlockDiagnostics.setEnabled(
             settings.sponsorBlockDiagnosticLoggingEnabled
@@ -47,7 +58,9 @@ extension IllucetAppModel {
         if !fixtureMode {
             await restoreDownloadState()
             let active = Set(jobs.filter { !$0.state.isTerminal }.map(\.id))
-            for record in await watchOffline.reconcile(records: history, active: active) { captureWatchExtras(record) }
+            let offline = await watchOffline.reconcile(records: history, active: active)
+            legacyFlowDownloads = offline.legacy
+            for record in offline.pending { captureWatchExtras(record) }
         }
         await refreshAccounts()
         if let bookmark = snapshot.filesFolderBookmark {
@@ -82,13 +95,6 @@ extension IllucetAppModel {
             // Existing UI fixtures predate the first-paste tip. Opt in only in
             // its focused fixture so unrelated tests keep their original flow.
             firstRunState.pastePermissionTipShown = !ProcessInfo.processInfo.arguments.contains("--ui-first-paste")
-            var experiencedPip = PipLocalState()
-            let selectionHints = ProcessInfo.processInfo.arguments.contains("--ui-selection-hints")
-            experiencedPip.queueSelectionHintShown = !selectionHints
-            experiencedPip.historySelectionHintShown = !selectionHints
-            experiencedPip.notificationHintShown = true
-            firstRunState.pip = experiencedPip
-            presentsOnboarding = false
             settings.wifiOnly = true
             if ProcessInfo.processInfo.arguments.contains("--ui-dark-appearance") {
                 settings.appearance = .dark
@@ -98,6 +104,11 @@ extension IllucetAppModel {
             }
             if ProcessInfo.processInfo.arguments.contains("--ui-clipboard-unexplained") {
                 settings.clipboard = ClipboardPreferences()
+            } else if ProcessInfo.processInfo.arguments.contains("--ui-flow-autopaste") {
+                settings.clipboard = ClipboardPreferences(enabled: true, checkAtStartup: true,
+                                                          explained: true, behavior: .fill)
+                settings.startPage = .watch
+                selectedTab = .watch
             }
             quickStartPresets = QuickStartPresetLibrary.defaults
             QuickStartPresetLibrary.migrateLaunchBehavior(settings: &settings, presets: &quickStartPresets)
@@ -137,11 +148,9 @@ extension IllucetAppModel {
             }
             if let tabArgument = ProcessInfo.processInfo.arguments.first(
                 where: { $0.hasPrefix("--ui-tab=") }
-            )?.split(separator: "=", maxSplits: 1).last,
-               let tab = AppTab(
-                   rawValue: String(tabArgument).capitalized
-               ) {
-                selectedTab = tab
+            )?.split(separator: "=", maxSplits: 1).last {
+                if tabArgument == "upload" { presentsUpload = true }
+                else if let tab = AppTab(rawValue: String(tabArgument).capitalized) { selectedTab = tab }
             }
             if let screenArgument = ProcessInfo.processInfo.arguments.first(
                 where: { $0.hasPrefix("--ui-screen=") }
@@ -183,7 +192,6 @@ extension IllucetAppModel {
                     presentsSharedLinkChoice = true
                 case "onboarding":
                     firstRunState = .initial
-                    presentsOnboarding = true
                 case "updater":
                     selectedTab = .settings
                     settingsNavigationPath = [.updates]
@@ -205,20 +213,6 @@ extension IllucetAppModel {
                         updateStatus.availableRelease = .init(channel: .master, version: "2026.11.04.071645",
                             publishedAt: Date(timeIntervalSince1970: 1_793_776_917))
                     }
-                case "pip-first-download":
-                    var local = PipLocalState()
-                    local.guideFinishedAt = .now
-                    local.analyzedFirstVideo = true
-                    local.startedFirstDownload = true
-                    firstRunState.pip = local
-                case "pip-notifications":
-                    var local = PipLocalState()
-                    local.guideFinishedAt = .now.addingTimeInterval(-120)
-                    local.startedFirstDownload = true
-                    local.downloadScreensHintShown = true
-                    local.queueSelectionHintShown = true
-                    local.historySelectionHintShown = true
-                    firstRunState.pip = local
                 case "metadata":
                     presentsMetadata = true
                 case "configuration-large-subtitles":
@@ -754,10 +748,35 @@ extension IllucetAppModel {
                     break
                 }
             }
-        } else {
-            presentsOnboarding = firstRunState.shouldPresentOnboarding
+            #if DEBUG && targetEnvironment(simulator)
+            if ProcessInfo.processInfo.arguments.contains("--ui-update-alert") {
+                settings.startPage = .watch
+                settings.automaticUpdateChecks = false
+                settings.notifyUpdates = true
+                settings.updateChannel = .nightly
+                Task { [weak self, notifications] in
+                    guard await notifications.requestAuthorization() else { return }
+                    for await _ in NotificationCenter.default.notifications(named: UIApplication.didEnterBackgroundNotification) {
+                        var result = UpdateStatus.initial
+                        result.lastCheckedAt = .now
+                        result.lastCheckedChannel = .nightly
+                        result.state = .updateAvailable
+                        result.availableRelease = .init(channel: .nightly, version: "2026.12.28.231500", publishedAt: .now)
+                        await self?.finishExtractorCheck(result, for: .nightly)
+                        break
+                    }
+                }
+            }
+            if ProcessInfo.processInfo.arguments.contains("--ui-watch-local-files") {
+                do {
+                    history = try await DeveloperFixtures.offlineMovies(in: outputResolver.downloadsURL,
+                        includeMissing: ProcessInfo.processInfo.arguments.contains("--ui-watch-missing-file"))
+                } catch { alert = .error(error) }
+            }
+            #endif
         }
-        if !fixtureMode { await refreshExtractorStatus() }
+        if !firstRunState.onboardingCompleted { firstRunState.complete() }
+        if !fixtureMode { await refreshExtractorStatus(restoring: snapshot.updateStatus) }
         // Keep this presentation fixture's two distinct transfer stages frozen;
         // no network or coordinator execution is part of its UI assertion.
         if fixtureMode && !ProcessInfo.processInfo.arguments.contains("--ui-screen=transfer-limit") { await restoreDownloadState() }
@@ -799,6 +818,11 @@ extension IllucetAppModel {
         // and the breakdown are requested by Settings or a storage change.
         refreshAvailableStorage()
         updateIdleTimer()
+        if settings.startPage == .watch, selectedTab != .watch || pendingStartupDeepLink != nil {
+            let browser = watchSessions.current.browser
+            browser.suspendBrowsing()
+            browser.startupBuffer.clear(keepingPlayback: true)
+        }
         startupState = .ready
         scheduleSave()
         if let deepLink = pendingStartupDeepLink {
@@ -809,6 +833,24 @@ extension IllucetAppModel {
         if UIApplication.shared.applicationState == .active { await refreshQueueOnActivation() }
         await checkClipboardOnActivation()
     }
+
+    /// Start the first Home request alongside transfer restoration. The
+    /// mounted view adopts this request and any restored openings.
+    private func beginForegroundHome() {
+        #if DEBUG
+        guard NSClassFromString("XCTestCase") == nil,
+              ProcessInfo.processInfo.environment["XCTestConfigurationFilePath"] == nil else { return }
+        #endif
+        guard !fixtureMode, selectedTab == .watch, pendingStartupDeepLink == nil,
+              !presentsUpload, backupSceneID == nil, UIApplication.shared.applicationState != .background,
+              UIApplication.shared.connectedScenes.contains(where: {
+                  $0.activationState == .foregroundActive || $0.activationState == .foregroundInactive
+              }), !watchBreaks.blocksAutoplay else { return }
+        let viewer = watchSessions.current
+        guard let input = viewer.launchHome() else { return }
+        viewer.browser.requestPage(input, model: self, initial: true)
+    }
+
     private func restoreDownloadState() async {
         await coordinator.configure(
             settings: settings,

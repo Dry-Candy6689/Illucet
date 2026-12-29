@@ -31,8 +31,8 @@ settings:
     INFOPLIST_KEY_NSPhotoLibraryUsageDescription: "Show and save the completed video you explicitly selected."
     INFOPLIST_KEY_UIBackgroundModes: "audio fetch processing"
     INFOPLIST_KEY_UISupportedInterfaceOrientations: "UIInterfaceOrientationPortrait UIInterfaceOrientationPortraitUpsideDown UIInterfaceOrientationLandscapeLeft UIInterfaceOrientationLandscapeRight"
-    CURRENT_PROJECT_VERSION: 23
-    MARKETING_VERSION: 1.5.0
+    CURRENT_PROJECT_VERSION: 51
+    MARKETING_VERSION: 1.6.0
 
 targets:
   Illucet:
@@ -53,6 +53,7 @@ targets:
       - path: Core
       - path: Shared
       - path: Native/PythonBridge
+      - path: Native/Memory
       - path: Native/NetworkBridge
       - path: Native/JavaScriptBridge
         excludes:
@@ -122,6 +123,7 @@ targets:
             "$CODESIGNING_FOLDER_PATH/PythonPackages"
           source "$PROJECT_DIR/Vendor/Frameworks/Python.xcframework/build/utils.sh"
           install_python Vendor/Frameworks/Python.xcframework PythonApp PythonPackages
+          /usr/bin/python3 "$PROJECT_DIR/Scripts/prune-python-runtime.py" --app "$CODESIGNING_FOLDER_PATH"
           /usr/bin/xattr -cr "$CODESIGNING_FOLDER_PATH"
         showEnvVars: false
 

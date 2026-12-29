@@ -117,6 +117,7 @@ struct ClipboardSettingsView: View {
             }
             Section {
                 Toggle("Check copied links automatically", isOn: automaticChecks)
+                    .accessibilityIdentifier("clipboard.automatic")
                 Picker("When a copied link is found", selection: preferences.behavior) {
                     ForEach(ClipboardBehavior.allCases) { Text($0.rawValue).tag($0) }
                 }.disabled(!automaticChecks.wrappedValue)
@@ -126,7 +127,7 @@ struct ClipboardSettingsView: View {
             } header: {
                 Text("When Illucet opens or returns")
             } footer: {
-                Text("Replacement applies your chosen action when the Download field already has a different link.")
+                Text("Flow skips clipboard checks until you return to Download. Replace existing URL also applies your choice when a different link is in the field.")
             }
             Section("iOS paste permission") { PasteSettingsButton() }
         }
@@ -140,7 +141,7 @@ struct ClipboardSettingsView: View {
             }
             Button("Keep off", role: .cancel) { }
         } message: {
-            brandedText("Illucet checks for supported links when you open or return to the app. You choose how it handles new links.")
+            brandedText("Illucet checks for supported links when you open or return to the app. Flow waits until you return to Download.")
         }
     }
 
@@ -162,7 +163,6 @@ struct HomeQuickStartSettingsView: View {
         }
         .settingsFormBackground()
         .navigationTitle("Home Quick Start")
-        .navigationBarBackButtonHidden(model.pipGuideStep != nil)
         .navigationBarTitleDisplayMode(.inline)
 
     }

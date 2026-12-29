@@ -70,7 +70,7 @@ final class DownloadPipelineFinalizer: @unchecked Sendable {
             ) { progress in
                 try packageWorkflow.buildFolder(
                     mediaURL: processed,
-                    thumbnailURL: artworkURL,
+                    thumbnailURL: job.configuration.thumbnailBehavior == .embed ? nil : artworkURL,
                     subtitles: preparedSidecars,
                     chapterSplits: chapterSplits,
                     chapters: packagedChapters,

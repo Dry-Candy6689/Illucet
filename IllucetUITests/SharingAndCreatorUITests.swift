@@ -32,20 +32,18 @@ final class SharingAndCreatorUITests: XCTestCase {
     func testClipboardSettingsRequireExplanationBeforeEnabling() {
         let app = launch("--ui-clipboard-unexplained")
         selectWorkspaceTab("Settings", in: app)
-        let link = app.buttons["App opening & clipboard"]
-        XCTAssertTrue(link.waitForExistence(timeout: 5))
-        link.tap()
-        let toggle = app.switches["Check copied links automatically"]
+        scrollUntilHittable("settings.opening", in: app).tap()
+        let toggle = app.switches["clipboard.automatic"]
         XCTAssertTrue(toggle.waitForExistence(timeout: 5))
         XCTAssertEqual(toggle.value as? String, "0")
-        toggle.switches.firstMatch.tap()
+        toggle.coordinate(withNormalizedOffset: .init(dx: 0.93, dy: 0.5)).tap()
         XCTAssertTrue(app.alerts["Allow automatic clipboard checks?"].waitForExistence(timeout: 3))
         app.alerts.buttons["Keep off"].tap()
         XCTAssertEqual(toggle.value as? String, "0")
         let replace = app.switches["clipboard.replace"]
         XCTAssertTrue(replace.exists)
         XCTAssertFalse(replace.isEnabled)
-        toggle.switches.firstMatch.tap()
+        toggle.coordinate(withNormalizedOffset: .init(dx: 0.93, dy: 0.5)).tap()
         app.alerts.buttons["Enable checks"].tap()
         XCTAssertEqual(replace.value as? String, "1")
         XCTAssertTrue(replace.isEnabled)
@@ -107,7 +105,7 @@ final class SharingAndCreatorUITests: XCTestCase {
         let app = XCUIApplication()
         app.launchArguments = ["--ui-testing"] + (extra.map { [$0] } ?? [])
         // Migration starts without native Shortcut preferences left by another fixture.
-        if extra == "--ui-screen=shared-link-choice" { app.launchArguments.append("--ui-polish-reset") }
+        if extra == "--ui-screen=shared-link-choice" || extra == "--ui-clipboard-unexplained" { app.launchArguments.append("--ui-polish-reset") }
         if UIDevice.current.userInterfaceIdiom == .pad { app.launchArguments.append("--ui-light-appearance") }
         app.launch()
         XCTAssertTrue(waitForWorkspaceShell(app, timeout: 15))

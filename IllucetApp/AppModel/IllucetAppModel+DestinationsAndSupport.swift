@@ -2,11 +2,6 @@ import Foundation
 
 extension IllucetAppModel {
     func settingsChanged() {
-        if !settings.pipPreferences.enabled && firstRunState.pip?.disableConfirmed != true {
-            var local = firstRunState.pip ?? .init()
-            local.disableConfirmed = true
-            firstRunState.pip = local
-        }
         let normalized = OutputCapabilityMatrix.normalized(settings)
         if normalized != settings {
             settings = normalized
@@ -427,41 +422,6 @@ extension IllucetAppModel {
                     ? "Illucet can notify you when jobs finish or need attention."
                     : "You can change notification access in iOS Settings."
             )
-        }
-    }
-
-    func skipOnboarding() {
-        firstRunState.completeWithoutNotifications()
-        presentsOnboarding = false
-        scheduleSave()
-    }
-
-    func completeOnboardingWithoutNotifications() {
-        firstRunState.completeWithoutNotifications()
-        presentsOnboarding = false
-        scheduleSave()
-    }
-
-    func requestOnboardingNotifications() {
-        guard !isRequestingNotificationAuthorization else { return }
-        if firstRunState.notificationPromptOffered {
-            firstRunState.complete()
-            presentsOnboarding = false
-            scheduleSave()
-            return
-        }
-
-        isRequestingNotificationAuthorization = true
-        firstRunState.beginNotificationRequest()
-        Task {
-            await saveNow()
-            let granted = await notifications.requestAuthorization()
-            notificationsAuthorized = granted
-            if granted { settings.enableRecommendedNotificationEventsIfNeeded() }
-            firstRunState.complete()
-            presentsOnboarding = false
-            isRequestingNotificationAuthorization = false
-            await saveNow()
         }
     }
 

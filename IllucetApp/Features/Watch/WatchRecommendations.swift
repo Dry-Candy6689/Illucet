@@ -1,18 +1,73 @@
 import SwiftUI
 
-/// Related videos are public search results ranked on this device. The creator
+/// Hold each movie's ordered pages across scrolling and full-screen
+/// transitions. The public search adapter supports pages zero through four.
+struct WatchSuggestionPages {
+    private(set) var all = [WatchVideo]()
+    private(set) var related = [WatchVideo]()
+    private(set) var next = 0
+    private(set) var hasMore = true
+    private(set) var owner: String?
+    private(set) var usedWatchNext = false
+    var searchPage: Int { max(0, next - (usedWatchNext ? 1 : 0)) }
+
+    /// Show an existing public sidebar immediately when it gives us a useful
+    /// first screen. Continue with the first page of search at the next scroll.
+    mutating func seed(current: WatchVideo, related: [WatchVideo], home: [WatchVideo], following: [WatchVideo],
+                       profile: String, feed: WatchFeed) -> Bool {
+        guard next == 0, related.count >= 4 else { return false }
+        var trial = self
+        trial.append(current: current, related: related, discovery: [], home: home, following: following,
+                     profile: profile, feed: feed)
+        guard trial.all.count >= 6, trial.related.count >= 4 else { return false }
+        trial.usedWatchNext = true
+        self = trial
+        return true
+    }
+
+    mutating func append(current: WatchVideo, related hits: [WatchVideo], discovery: [WatchVideo],
+                         home: [WatchVideo], following: [WatchVideo], profile: String, feed: WatchFeed) {
+        guard hasMore, owner == nil || owner == profile else { return }
+        owner = profile
+        let associated = WatchVideo.withKnownOwners(hits, from: home + following + [current])
+        let page = feed.movieSuggestions(for: current, related: associated, home: home,
+                                         discovery: discovery, following: following, after: all)
+        let before = related.count
+        related = WatchVideo.unique(related + associated, showShorts: false)
+        all += page
+        next += 1
+        hasMore = next < 5 && (!page.isEmpty || related.count > before)
+    }
+}
+
+struct WatchVisibleSuggestions: PreferenceKey {
+    static let defaultValue: [WatchVideo] = []
+    static func reduce(value: inout [WatchVideo], nextValue: () -> [WatchVideo]) {
+        let rows = nextValue()
+        if !rows.isEmpty { value = rows }
+    }
+}
+
+/// Related uses public watch-next cards and search results. The creator
 /// filter is only shown when there is a verified channel ID to match.
 struct WatchRecommendations: View {
     @EnvironmentObject private var library: WatchLibrary
     @EnvironmentObject private var model: IllucetAppModel
     @State private var filter = Filter.all
-    @Binding var related: [WatchVideo]
+    @State private var visibleCount = 12
+    @State private var onScreenIDs = Set<String>()
+    let related: [WatchVideo]
     @State private var channel = [WatchVideo]()
     @State private var loading = false
     let video: WatchVideo
     let suggestions: [WatchVideo]
     var sidebar = false
-    let resolved: Bool
+    let rotation: WatchSuggestionMemory
+    let asOf: Date
+    let visible: Bool
+    let more: Bool
+    let loadingPage: Bool
+    let loadPage: () -> Void
     let choose: (WatchSelection) -> Void
 
     private enum Filter: String, CaseIterable { case all, creator, related }
@@ -28,21 +83,30 @@ struct WatchRecommendations: View {
     }
 
     var body: some View {
-        let inventory = library.recommendations(suggestions + related + channel, excluding: video.id)
-        let byCreator = inventory.filter { video.channelID != nil && $0.channelID == video.channelID }
-        let relatedIDs = Set(related.map(\.id))
+        let canBrowseCreator = video.channelID != nil && (guestSearch || suggestions.contains { $0.channelID == video.channelID }
+            || related.contains { $0.channelID == video.channelID })
         let rows = switch filter {
-        case .all: inventory
-        case .creator: byCreator
-        case .related: inventory.filter { relatedIDs.contains($0.id) }
+        case .all: suggestions
+        case .creator: library.recommendations(suggestions + related + channel, excluding: video.id,
+                                             rotation: rotation, now: asOf).filter { $0.channelID == video.channelID }
+        case .related: library.recommendations(related, excluding: video.id, rotation: rotation, now: asOf)
+        }
+        let displayed = rows.prefix(visibleCount)
+        let nearby = visible ? displayed.firstIndex(where: { onScreenIDs.contains($0.id) }) : nil
+        let local = rows.count > displayed.count
+        let canExtend = local || (more && filter != .creator)
+        let threshold = displayed.suffix(4).first?.id
+        let extend = {
+            if local { visibleCount = displayed.count + 12 }
+            else if !loadingPage { loadPage() }
         }
         Group {
-            if !sidebar && !inventory.isEmpty {
+            if !suggestions.isEmpty || !related.isEmpty {
                 ScrollView(.horizontal) {
                     HStack(spacing: 8) {
                         ForEach(Filter.allCases, id: \.self) { item in
-                            if item == .all || (item == .creator && video.channelID != nil && (!byCreator.isEmpty || guestSearch)) ||
-                                (item == .related && inventory.contains(where: { relatedIDs.contains($0.id) })) {
+                            if item == .all || (item == .creator && canBrowseCreator) ||
+                                (item == .related && !related.isEmpty) {
                                 Button { filter = item } label: {
                                     Text(label(item)).lineLimit(1).font(.subheadline.weight(.semibold))
                                         .padding(.horizontal, 14).padding(.vertical, 8)
@@ -57,8 +121,24 @@ struct WatchRecommendations: View {
                     }.padding(.horizontal, 12).frame(minHeight: 44)
                 }.scrollIndicators(.hidden)
             }
-            ForEach(rows.prefix(16)) { item in
+            ForEach(displayed) { item in
                 card(item, rows: rows)
+                    .preference(key: WatchVisibleSuggestions.self, value: nearby.flatMap { index in
+                        item.id == rows[index].id ? Array(rows[index...].prefix(8)) : nil
+                    } ?? [])
+                    .modifier(RecommendationImpression(videoID: item.id, enabled: visible && filter == .all))
+                    .onScrollVisibilityChange(threshold: 0.1) { onScreen in
+                        if onScreen { onScreenIDs.insert(item.id) } else { onScreenIDs.remove(item.id) }
+                        guard onScreen, visible, canExtend, item.id == threshold else { return }
+                        extend()
+                    }
+            }
+            if canExtend {
+                if !local && loadingPage { ProgressView().frame(maxWidth: .infinity, minHeight: 44) }
+                else {
+                    Button("More videos", action: extend).frame(maxWidth: .infinity, minHeight: 44)
+                        .accessibilityIdentifier("watch.moreRecommendations")
+                }
             }
             if loading && rows.isEmpty {
                 ProgressView().frame(maxWidth: .infinity, minHeight: 44)
@@ -67,17 +147,8 @@ struct WatchRecommendations: View {
                     .frame(maxWidth: .infinity, minHeight: 44)
             }
         }
-        .task(id: resolved ? video.title : nil) {
-            guard resolved, guestSearch, related.isEmpty, video.title != "YouTube video" else { return }
-            // No authenticated requests or automatic playback in this list.
-            loading = true
-            let query = String(video.title.prefix(110))
-            let results = try? await model.runtime.searchYouTube(query, page: 0)
-            guard !Task.isCancelled else { return }
-            related = results ?? []
-            loading = false
-        }
         .task(id: filter) {
+            visibleCount = 12
             guard filter == .creator, let owner = video.channelID, guestSearch, channel.isEmpty else { return }
             loading = true
             let results = try? await model.runtime.searchYouTube(String(video.byline.prefix(100)), page: 0)
@@ -88,7 +159,7 @@ struct WatchRecommendations: View {
     }
 
     private func card(_ item: WatchVideo, rows: [WatchVideo]) -> some View {
-        let record = library.record(item.id)
+        let record = library.playbackRecord(item.id)
         return VStack(spacing: 0) {
             Button { choose(.init(video: item, collection: rows)) } label: {
                 Color.black.aspectRatio(16 / 9, contentMode: .fit)
@@ -120,5 +191,24 @@ struct WatchRecommendations: View {
                 WatchMoreButton(video: item, iconSize: 20).padding(.top, -10)
             }.padding(.leading, sidebar ? 0 : 13).padding(.trailing, sidebar ? 0 : 4).padding(.top, 11).padding(.bottom, 9)
         }.buttonStyle(.plain).contextMenu { WatchMenuItems(video: item) }
+    }
+}
+
+private struct RecommendationImpression: ViewModifier {
+    @EnvironmentObject private var library: WatchLibrary
+    @State private var onScreen = false
+    let videoID: String
+    let enabled: Bool
+
+    func body(content: Content) -> some View {
+        content
+            .onScrollVisibilityChange(threshold: 0.55) { onScreen = $0 }
+            .task(id: onScreen && enabled ? videoID : nil) {
+                guard enabled, onScreen else { return }
+                let profile = library.profile
+                do { try await Task.sleep(for: .milliseconds(1_200)) } catch { return }
+                guard !Task.isCancelled else { return }
+                library.sawSuggestions([videoID], profile: profile)
+            }
     }
 }

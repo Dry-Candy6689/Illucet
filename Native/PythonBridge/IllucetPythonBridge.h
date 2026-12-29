@@ -2,12 +2,17 @@
 #define ILLUCET_PYTHON_BRIDGE_H
 
 #include <stddef.h>
+#include <stdbool.h>
 #include <stdint.h>
 
 #ifdef __cplusplus
 extern "C" {
 #endif
 typedef struct IllucetPythonEngine IllucetPythonEngine;
+
+// Six first-screen reads plus one place reserved for a user request.
+// Ordinary extraction remains exclusive on the primary interpreter thread.
+#define ILLUCET_PYTHON_PUBLIC_READ_LIMIT 7
 
 typedef void (*IllucetPythonEventCallback)(
     void *context,
@@ -41,6 +46,7 @@ int32_t illucet_python_engine_execute(
     IllucetPythonEngine *engine,
     uint64_t request_id,
     const char *request_json,
+    bool public_watch,
     char **response_json,
     char **error_message
 );

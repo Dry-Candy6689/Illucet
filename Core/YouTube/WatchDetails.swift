@@ -15,6 +15,45 @@ struct WatchComment: Codable, Identifiable, Sendable, Equatable {
     var creator = false
     var pinned = false
     var avatarID: String?
+    var hasReplies: Bool?
+
+    var valid: Bool {
+        !text.isEmpty && text.utf8.count <= 8_000 && !author.isEmpty && author.utf8.count <= 512 &&
+            (likes ?? 0) >= 0 && id.wholeMatch(of: /[a-zA-Z0-9_.\-]{1,200}/) != nil
+    }
+}
+
+struct WatchReplyPage: Decodable, Sendable {
+    let id: String
+    let parent: String
+    let comments: [WatchComment]
+
+    func valid(for video: String, parent expected: String) -> Bool {
+        guard id == video, YouTubeIdentity.isVideo(id), parent == expected,
+              parent.wholeMatch(of: /[a-zA-Z0-9_.\-]{1,200}/) != nil, comments.count <= 8 else { return false }
+        var seen = Set([parent])
+        return comments.allSatisfy { $0.valid && $0.parent == parent && seen.insert($0.id).inserted }
+    }
+}
+
+/// One small read after playback starts. The actual continuation stays in
+/// the public reader and is never included in the app's page or history.
+struct WatchTopPage: Decodable, Sendable {
+    let id: String
+    let afterTop: String
+    let comments: [WatchComment]
+
+    func appending(to first: WatchDetails) -> WatchDetails? {
+        guard id == first.video.id, first.hasMoreTop == true, first.commentsAvailable,
+              first.valid(for: id, expanded: false), first.comments.last?.id == afterTop,
+              comments.count <= 12, comments.allSatisfy({ $0.valid && $0.parent == nil }) else { return nil }
+        // Pinned rows may also appear in the next batch.
+        var seen = Set(first.comments.map(\.id))
+        var page = first
+        page.comments += comments.filter { seen.insert($0.id).inserted }
+        page.hasMoreTop = nil
+        return page
+    }
 }
 
 struct WatchDetails: Decodable, Sendable, Equatable {
@@ -25,22 +64,52 @@ struct WatchDetails: Decodable, Sendable, Equatable {
     var chapters: [ExtractedChapter] = []
     var comments: [WatchComment] = []
     var commentsAvailable = true
+    var hasMoreTop: Bool?
 
     var threads: [WatchComment] { comments.filter { $0.parent == nil } }
     func replies(to id: String) -> [WatchComment] { comments.filter { $0.parent == id } }
 
-    func valid(for id: String, expanded: Bool, offlineLimit: Int? = nil) -> Bool {
+    func valid(for id: String, expanded: Bool, commentLimit: Int? = nil) -> Bool {
         guard video.id == id, video.valid, chapters.count <= 500, (likes ?? 0) >= 0,
               (commentCount ?? 0) >= 0, (description?.utf8.count ?? 0) <= 20_000,
-              comments.count <= min(600, offlineLimit ?? (expanded ? 60 : 24)) else { return false }
+              comments.count <= min(600, commentLimit ?? (expanded ? 60 : 24)) else { return false }
         var seen = Set<String>()
         for item in comments {
-            guard !item.text.isEmpty, item.text.utf8.count <= 8_000, !item.author.isEmpty,
-                  item.author.utf8.count <= 512, (item.likes ?? 0) >= 0,
-                  item.id.wholeMatch(of: /[a-zA-Z0-9_.\-]{1,200}/) != nil,
-                  item.parent.map(seen.contains) ?? true, seen.insert(item.id).inserted else { return false }
+            guard item.valid, item.parent.map(seen.contains) ?? true, seen.insert(item.id).inserted else { return false }
         }
         return true
+    }
+
+    /// Two responses for the same ID can show different titles. They do
+    /// not tell us whether this was an edit, localization or an experiment.
+    func listingTitle(for original: WatchVideo) -> String? {
+        guard original.id == video.id, original.valid, video.valid,
+              !original.identifiedShort, !video.identifiedShort,
+              let listing = WatchVideo.safeText(original.title),
+              let current = WatchVideo.safeText(video.title) else { return nil }
+        func normalized(_ text: String) -> String {
+            text.lowercased().split(whereSeparator: \.isWhitespace).joined(separator: " ")
+        }
+        let a = normalized(listing), b = normalized(current)
+        guard a != b, a != "youtube video", b != "youtube video" else { return nil }
+        for (short, full) in [(a, b), (b, a)] {
+            if short.hasSuffix("…") || short.hasSuffix("...") {
+                let prefix = short.dropLast(short.hasSuffix("…") ? 1 : 3)
+                if full.hasPrefix(prefix) { return nil }
+            }
+        }
+        return listing
+    }
+
+    /// Store only the independently supplied public fields for a video
+    /// opened from a signed-in list. Keep private labels out of history.
+    func historyVideo(for original: WatchVideo) -> WatchVideo {
+        guard original.accountMetadata == true, original.id == video.id,
+              video.accountMetadata != true, video.valid else { return original }
+        var result = video
+        result.duration = original.duration ?? video.duration
+        result.isShort = original.identifiedShort || video.identifiedShort
+        return result
     }
 
     /// Detail pages use a canonical watch URL even for Shorts. Preserve the
@@ -91,6 +160,22 @@ enum WatchFormat {
         return date.formatted(style)
     }
 
+    static func isNewShort(_ video: WatchVideo, watched: Bool, now: Date = .now, calendar: Calendar = .current) -> Bool {
+        guard video.identifiedShort, !watched, let value = video.publishedAt,
+              var published = try? Date(value, strategy: .iso8601) else { return false }
+        if value.hasSuffix("T00:00:00Z"), video.accountMetadata != true {
+            // YouTube may supply just a date. Keep that day in the viewer's
+            // calendar instead of shifting it to yesterday west of UTC.
+            var utc = calendar
+            utc.timeZone = .gmt
+            let day = utc.dateComponents([.year, .month, .day], from: published)
+            guard let localDate = calendar.date(from: day) else { return false }
+            published = localDate
+        }
+        guard published <= now, let yesterday = calendar.date(byAdding: .day, value: -1, to: calendar.startOfDay(for: now)) else { return false }
+        return published >= yesterday
+    }
+
     static func age(_ value: String?, now: Date = .now) -> String? {
         guard let value, let date = try? Date(value, strategy: .iso8601) else { return nil }
         let seconds = max(0, now.timeIntervalSince(date))
@@ -99,61 +184,5 @@ enum WatchFormat {
             return "\(Int(seconds / unit))\(suffix) ago"
         }
         return "Just now"
-    }
-}
-
-/// Read-only Return YouTube Dislike estimates. Isolated from all three Google sessions.
-actor WatchDislikes {
-    static let shared = WatchDislikes()
-    private struct Votes: Decodable {
-        let id: String
-        let dislikes: Int64
-        let deleted: Bool?
-    }
-    private var cache = [String: (count: Int64?, expiry: Date)]()
-    private var pending = Set<String>()
-    private var requests = [Date]()
-    private var retryAfter = Date.distantPast
-    private let session: URLSession
-
-    init() {
-        let config = URLSessionConfiguration.ephemeral
-        config.urlCache = nil
-        config.httpCookieStorage = nil
-        config.urlCredentialStorage = nil
-        config.timeoutIntervalForRequest = 6
-        session = URLSession(configuration: config)
-    }
-
-    static func decode(_ data: Data, id: String) -> Int64? {
-        guard data.count <= 32_768, let votes = try? JSONDecoder().decode(Votes.self, from: data),
-              votes.id == id, votes.deleted != true, votes.dislikes >= 0 else { return nil }
-        return votes.dislikes
-    }
-
-    func count(_ id: String) async -> Int64? {
-        guard !Task.isCancelled, YouTubeIdentity.isVideo(id),
-              let url = URL(string: "https://returnyoutubedislikeapi.com/votes?videoId=\(id)") else { return nil }
-        while pending.contains(id) {
-            do { try await Task.sleep(for: .milliseconds(150)) } catch { return nil }
-        }
-        if let hit = cache[id], hit.expiry > .now { return hit.count }
-        let now = Date.now
-        requests.removeAll { now.timeIntervalSince($0) > 86_400 }
-        guard retryAfter <= now, requests.count < 10_000,
-              requests.count < 100 || now.timeIntervalSince(requests[requests.count - 100]) > 60 else { return nil }
-        requests.append(now)
-        pending.insert(id)
-        defer { pending.remove(id) }
-        var result: Int64?
-        if let (data, response) = try? await session.data(from: url), let http = response as? HTTPURLResponse {
-            if http.statusCode == 429 { retryAfter = now.addingTimeInterval(120) }
-            if http.statusCode == 200 { result = Self.decode(data, id: id) }
-        }
-        if !Task.isCancelled {
-            cache = cache.filter { $0.value.expiry > now }
-            cache[id] = (result, now.addingTimeInterval(result == nil ? 60 : 600))
-        }
-        return result
     }
 }

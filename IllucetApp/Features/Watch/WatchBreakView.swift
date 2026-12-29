@@ -22,7 +22,7 @@ struct WatchBreakSettingsView: View {
                     }.accessibilityIdentifier("watch.breakInterval")
                 }
             } footer: {
-                Text("Counts time watching videos and Shorts in this session. Pauses, feed previews and screen-off listening don’t count. Fully closing Illucet resets the timer.")
+                Text(WatchSettingsSearch.breakHelp)
             }
             if breaks.enabled {
                 Section {
@@ -32,7 +32,7 @@ struct WatchBreakSettingsView: View {
                     Text("At the limit")
                 } footer: {
                     Text("While recommendations are hidden, the queue, playlists and Shorts won’t advance automatically.")
-                }
+                }.id("At the limit")
                 if breaks.status == .hidden {
                     Button("Show recommendations and restart timer") { breaks.restart() }
                 } else if case .quietUntil = breaks.status {
