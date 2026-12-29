@@ -2112,7 +2112,10 @@ final class YouTubePlayback: NSObject, ObservableObject, WKScriptMessageHandler,
             captions = enabled
         } else if captionTask == nil {
             captions = true // The same button can cancel a pending selection.
-            captionTask = Task(priority: .utility) { [weak self, captionLoader] in
+            // A CC tap is user-initiated even when paused. Only automatic
+            // selection runs at utility priority after playback has begun.
+            let priority: TaskPriority = captionPolicy.manual == true ? .userInitiated : .utility
+            captionTask = Task(priority: priority) { [weak self, captionLoader] in
                 let group = try? await item.asset.loadMediaSelectionGroup(for: .legible)
                 guard !Task.isCancelled, self?.native?.currentItem === item,
                       self?.captionPolicy.enabled == true else { return }

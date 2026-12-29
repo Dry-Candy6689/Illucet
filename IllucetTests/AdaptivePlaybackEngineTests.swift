@@ -117,6 +117,7 @@ struct AdaptivePlaybackEngineTests {
             let reads = Reads()
             let job = Task {
                 await playback.playCaptionFixture(freshPlayer(), presentation: kind, preferred: false) { [weak owner = playback] in
+                    #expect(Task.currentPriority.rawValue >= TaskPriority.userInitiated.rawValue)
                     let started = await owner?.hasPlayed == true
                     await reads.record(playing: started)
                     return cues

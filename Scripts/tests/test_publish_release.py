@@ -165,6 +165,24 @@ class PublicationTests(unittest.TestCase):
         self.assertGreater(app['screenshots']['ipad'][0]['width'], app['screenshots']['ipad'][0]['height'])
         publisher.run(api, 'v1.5.0', SHA, verify_only=True)
 
+    def test_16_feed_retains_the_pre_flow_download(self):
+        for name, data in bundle(version='1.6.0', build='51').items():
+            (self.directory / name).write_bytes(data)
+        api = FakeGitHub()
+        publisher.run(api, 'v1.6.0', SHA, self.directory)
+        source = json.loads(api.data[publisher.STORE_SOURCE])
+        app, = source['apps']
+        current, classic = app['versions']
+        self.assertEqual((current['version'], current['buildVersion']), ('1.6.0', '51'))
+        self.assertEqual((classic['version'], classic['buildVersion']), ('1.1.0', '11'))
+        for entry in (current, classic):
+            self.assertEqual(entry['downloadURL'],
+                f"https://github.com/{api.repo}/releases/download/v{entry['version']}/Illucet.ipa")
+        self.assertEqual(app['downloadURL'], current['downloadURL'])
+        self.assertEqual({key: len(value) for key, value in app['screenshots'].items()},
+                         {'iphone': 5, 'ipad': 3})
+        publisher.run(api, 'v1.6.0', SHA, verify_only=True)
+
     def test_flow_release_requires_its_complete_store_feed(self):
         api = self.publish_flow()
         original = api.data.pop(publisher.STORE_SOURCE)

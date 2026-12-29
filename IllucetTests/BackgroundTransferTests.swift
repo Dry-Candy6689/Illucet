@@ -3071,8 +3071,21 @@ private final class HLSResourceURLProtocol:
             return true
         }
         guard started else { return }
-        DispatchQueue.global(qos: .utility).async { [weak self] in
-            self?.respond(to: URL)
+        let selection = Self.lock.withLock {
+            () -> (HLSResourceResponse, Double) in
+            let index = Self.responseIndicesStorage[URL.path, default: 0]
+            Self.responseIndicesStorage[URL.path] = index + 1
+            let script = Self.scriptedResponsesStorage[URL.path] ?? []
+            let response = script.isEmpty
+                ? HLSResourceResponse(
+                    statusCode: 200,
+                    body: URL.lastPathComponent
+                )
+                : script[min(index, script.count - 1)]
+            return (response, Self.responseDelaySecondsStorage)
+        }
+        DispatchQueue.global(qos: .userInitiated).asyncAfter(deadline: .now() + selection.1) {
+            self.respond(to: URL, response: selection.0)
         }
     }
 
@@ -3090,24 +3103,9 @@ private final class HLSResourceURLProtocol:
         if wasActive { Self.lock.withLock { Self.activeRequestCount -= 1 } }
     }
 
-    private func respond(to URL: URL) {
-        let selection = Self.lock.withLock {
-            () -> (HLSResourceResponse, Double) in
-            let index = Self.responseIndicesStorage[URL.path, default: 0]
-            Self.responseIndicesStorage[URL.path] = index + 1
-            let script = Self.scriptedResponsesStorage[URL.path] ?? []
-            let response = script.isEmpty
-                ? HLSResourceResponse(
-                    statusCode: 200,
-                    body: URL.lastPathComponent
-                )
-                : script[min(index, script.count - 1)]
-            return (response, Self.responseDelaySecondsStorage)
-        }
-        Thread.sleep(forTimeInterval: selection.1)
+    private func respond(to URL: URL, response: HLSResourceResponse) {
         defer { finishCountingRequest() }
         guard !stateLock.withLock({ stopped }) else { return }
-        let response = selection.0
         let body = response.body
         var headers = response.headers
         if headers.keys.allSatisfy({
@@ -3243,7 +3241,6 @@ private final class OrderedFragmentURLProtocol:
     private let stateLock = NSLock()
     private var stopped = false
     private var countedActive = false
-    private let responseGate = DispatchSemaphore(value: 0)
 
     static var requestedURLs: [String] {
         lock.withLock { requestedURLStorage }
@@ -3307,29 +3304,6 @@ private final class OrderedFragmentURLProtocol:
             return true
         }
         guard started else { return }
-        DispatchQueue.global(qos: .utility).async { [weak self] in
-            self?.respond()
-        }
-    }
-
-    override func stopLoading() {
-        stateLock.withLock { stopped = true }
-        finishCountingRequest()
-        responseGate.signal()
-    }
-
-    private func finishCountingRequest() {
-        let wasActive = stateLock.withLock {
-            let result = countedActive
-            countedActive = false
-            return result
-        }
-        if wasActive { Self.lock.withLock { Self.activeRequestCount -= 1 } }
-    }
-
-    private func respond() {
-        defer { finishCountingRequest() }
-        guard let URL = request.url else { return }
         let selection = Self.lock.withLock {
             () -> (OrderedFragmentResponse, Double, Bool) in
             let index = Self.responseIndicesStorage[URL.path, default: 0]
@@ -3343,15 +3317,31 @@ private final class OrderedFragmentURLProtocol:
                 : script[min(index, script.count - 1)]
             return (selected, Self.responseDelaySecondsStorage, Self.holdResponsesUntilCancelledStorage)
         }
-        if selection.2 {
-            // Keep the cancellation precondition stable regardless of scheduling.
-            // stopLoading releases this worker even if the test exits early.
-            responseGate.wait()
-            return
+        // Holding a request for cancellation does not require a blocked
+        // worker. Schedule ordinary responses without sleeping on the pool.
+        guard !selection.2 else { return }
+        DispatchQueue.global(qos: .userInitiated).asyncAfter(deadline: .now() + selection.1) {
+            self.respond(to: URL, response: selection.0)
         }
-        Thread.sleep(forTimeInterval: selection.1)
+    }
+
+    override func stopLoading() {
+        stateLock.withLock { stopped = true }
+        finishCountingRequest()
+    }
+
+    private func finishCountingRequest() {
+        let wasActive = stateLock.withLock {
+            let result = countedActive
+            countedActive = false
+            return result
+        }
+        if wasActive { Self.lock.withLock { Self.activeRequestCount -= 1 } }
+    }
+
+    private func respond(to URL: URL, response scriptedResponse: OrderedFragmentResponse) {
+        defer { finishCountingRequest() }
         guard !stateLock.withLock({ stopped }) else { return }
-        let scriptedResponse = selection.0
         let body = Data(scriptedResponse.body.utf8)
         guard let response = HTTPURLResponse(
             url: URL,
@@ -3359,6 +3349,7 @@ private final class OrderedFragmentURLProtocol:
             httpVersion: "HTTP/1.1",
             headerFields: scriptedResponse.headers.merging(["Content-Length": String(body.count)]) { _, length in length }
         ) else {
+            client?.urlProtocol(self, didFailWithError: URLError(.badServerResponse))
             return
         }
         client?.urlProtocol(

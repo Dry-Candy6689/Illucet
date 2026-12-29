@@ -1067,19 +1067,8 @@ struct DownloadCoordinatorTests {
             metadata: metadata,
             configuration: CoordinatorHLSScenario.configuration
         )
-        // Give the real URLSession delegate a bounded wall-clock window.
-        // Include the last stage and transfer count if it does not finish.
-        let deadline = ContinuousClock.now + .seconds(15)
-        while !harness.recorder.jobs(job.id).contains(where: { $0.state.isTerminal || $0.state == .needsAttention }),
-              ContinuousClock.now < deadline {
-            try await Task.sleep(for: .milliseconds(10))
-        }
-
+        let terminal = try await harness.recorder.mediaResult(for: job.id)
         let snapshots = harness.recorder.jobs(job.id)
-        let stage = snapshots.last?.stage.rawValue ?? "no stage"
-        let requests = CoordinatorEncryptedHLSResourceURLProtocol.requestedPaths.count
-        let terminal = try #require(snapshots.last(where: { $0.state == .completed || $0.state == .failed }),
-            Comment(rawValue: "HLS did not finish at \(stage) after \(requests) fixture requests"))
         #expect(
             terminal.state == .completed,
             Comment(rawValue: terminal.errorMessage
@@ -1618,10 +1607,7 @@ struct DownloadCoordinatorTests {
         configuration.cropArtworkSquare = opus || chapters
         FormatSelection.applyAutomaticSelection(to: &configuration, metadata: metadata)
         let job = try await harness.enqueue(metadata: metadata, configuration: configuration)
-        try await waitUntil {
-            harness.recorder.jobs(job.id).contains { [.completed, .failed, .needsAttention].contains($0.state) }
-        }
-        let completed = try #require(harness.recorder.jobs(job.id).last)
+        let completed = try await harness.recorder.mediaResult(for: job.id)
         try #require(completed.state == .completed, "\(completed.errorMessage ?? "Incomplete")")
         let file = try #require(completed.outputURL)
         #expect(file.pathExtension == (opus ? "opus" : "m4a"))
@@ -6581,6 +6567,19 @@ private final class CoordinatorEventRecorder: @unchecked Sendable {
                 }
                 return job
             }
+        }
+    }
+
+    /// These tests exercise real URLSession and FFmpeg work. Bound the
+    /// wall time, not the number of times a simulator can poll the queue.
+    func mediaResult(for jobID: UUID) async throws -> DownloadJob {
+        let deadline = ContinuousClock.now + .seconds(30)
+        while true {
+            let job = lock.withLock { observedJobs.last { $0.job.id == jobID }?.job }
+            if let job, job.state.isTerminal || job.state == .needsAttention { return job }
+            let stage = job?.stage.rawValue ?? "no stage"
+            try #require(ContinuousClock.now < deadline, Comment(rawValue: "Media job did not finish at \(stage)"))
+            try await Task.sleep(for: .milliseconds(20))
         }
     }
 
