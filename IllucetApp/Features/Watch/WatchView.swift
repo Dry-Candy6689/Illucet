@@ -148,17 +148,19 @@ struct WatchView: View {
     @State private var path = NetworkPathSnapshot.unavailable
     @State private var lowPower = ProcessInfo.processInfo.isLowPowerModeEnabled
     @FocusState private var focused: Bool
+    @State private var checkingBookmark: UUID?
+    @State private var homeRefreshID = 0
 
     private var homeConnection: UUID? {
-        nil
+        model.youtubeHome.connection
     }
 
     private var searchAccount: UUID? {
-        nil
+        model.youtubeHome.searchConnection
     }
 
     private var subscriptionsSource: UUID? {
-        nil
+        model.youtubeHome.subscriptionsSource(google: account.channel?.id)
     }
 
     private var request: WatchBrowseRequest {
@@ -176,6 +178,7 @@ struct WatchView: View {
         let input = request
         let rows: [WatchVideo]
         switch section {
+        case .youtubeResume: rows = remember ? library.continueFromYouTube : []
         case .recent: rows = library.history.map(\.video)
         case .saved: rows = library.saved
         case .discover, .subscriptions: rows = browser.results(for: input)
@@ -565,9 +568,50 @@ struct WatchView: View {
                     library.homeOpening?.clear()
                 }
             }
+            .task(id: browsing ? homeConnection : nil) {
+                guard browsing, homeConnection != nil else { return }
+                let home = model.youtubeHome
+                await home.refreshIdentity()
+                guard let identity = home.identity, !Task.isCancelled else { return }
+                await home.portrait.refresh(from: identity.profile) { url in
+                    await WatchArtwork.loader.avatar(url, cache: false)
+                }
+            }
+            .task(id: browsing && remember && scenePhase == .active ? model.youtubeHome.historyConnection.map {
+                $0.uuidString + "." + String(homeRefreshID)
+            } : nil) {
+                let home = model.youtubeHome
+                guard browsing, remember, scenePhase == .active, let source = home.historyConnection else { return }
+                let prior = home.history.recent.rows.first
+                await home.refreshProgress(force: true)
+                guard let prior, !Task.isCancelled, source == home.historyConnection else { return }
+                let check = UUID()
+                defer { if checkingBookmark == check { checkingBookmark = nil } }
+                // A paused browser tab can briefly omit the timestamp even
+                // when the video is still present. Retry off the play path.
+                for attempt in 0..<2 {
+                    guard !home.history.readFailed else { return }
+                    let change = home.history.recent.change(since: prior)
+                    guard let delay = change.retryDelay(attempt: attempt, viewingContinue: showsYouTubeResume) else { return }
+                    if change == .missingTimestamp { checkingBookmark = check }
+                    do { try await Task.sleep(for: delay) } catch { return }
+                    guard !Task.isCancelled, source == home.historyConnection, scenePhase == .active,
+                          remember, browsing, tab != .shorts, selected == nil || minimized,
+                          home.history.recent.change(since: prior).retryDelay(attempt: attempt, viewingContinue: showsYouTubeResume) != nil
+                    else { return }
+                    await home.refreshProgress(force: true)
+                }
+            }
+            .onChange(of: sections, initial: true) { _, available in
+                if !available.contains(section) { section = .discover }
+            }
+            .onChange(of: remember) { _, enabled in
+                if !enabled { model.youtubeHome.history.cancel() }
+            }
             .onReceive(NotificationCenter.default.publisher(for: UIApplication.didReceiveMemoryWarningNotification)) { _ in
                 pressurePause = UUID()
                 browser.releaseHome()
+                model.youtubeHome.discardPages()
                 library.releaseSuggestions()
                 WatchArtwork.loader.releaseMemory()
                 navigation.playback.clear(keepingPlayback: true)
@@ -957,6 +1001,10 @@ struct WatchView: View {
 
     private func reload() async {
         guard browsing, !editingSearch else { return }
+        if remember && !searching && section == .youtubeResume {
+            await model.youtubeHome.refreshProgress(force: true)
+            return
+        }
         guard section == .discover || section == .subscriptions else { return }
         let input = request
         let refresh = browser.requestPage(input, model: model)
@@ -964,6 +1012,9 @@ struct WatchView: View {
         guard !refresh.isCancelled, browsing, request == input else { return }
         library.alerts.requestRefresh()
         if tab != .shorts { shortSelection = nil }
+        // Refresh progress independently. A slow history read must never
+        // hold the Home refresh indicator or delay the new opening window.
+        if remember && input.recommendationFeed { homeRefreshID &+= 1 }
     }
 
     private var home: some View {
@@ -993,6 +1044,7 @@ struct WatchView: View {
                     } else if section == .subscriptions && account.channel == nil && subscriptionsSource == nil {
                         connectionPrompt.padding(.horizontal, 16)
                     } else if showsYouTubeResume && rows.isEmpty {
+                        resumePlaceholder
                     } else {
                         sectionButtons
                         results(rows, layout: layout)
@@ -1056,6 +1108,9 @@ struct WatchView: View {
             }
             .task(id: browsing ? request : nil) {
                 if browsing { await browser.load(request, model: model) }
+                if browsing && remember && section == .youtubeResume && !Task.isCancelled {
+                    await model.youtubeHome.refreshProgress()
+                }
             }
             .task(id: posters, priority: .userInitiated) {
                 let count = openingPosters && path.isUnmeteredLocalNetwork && adaptiveEnabled
@@ -1199,13 +1254,28 @@ struct WatchView: View {
 
     private var sections: [WatchSection] {
         if library.incognito { return [.discover, .saved] }
+        if !remember || model.youtubeHome.historyConnection == nil {
+            return WatchSection.allCases.filter { $0 != .youtubeResume }
+        }
         return WatchSection.allCases
     }
 
     private var showsYouTubeResume: Bool {
-        false
+        section == .youtubeResume
     }
 
+    @ViewBuilder private var resumePlaceholder: some View {
+        let sync = model.youtubeHome.history
+        if sync.reading || checkingBookmark != nil {
+            ProgressView("Checking YouTube progress…").frame(maxWidth: .infinity).padding()
+        } else if sync.readFailed {
+            ContentUnavailableView("Couldn’t load YouTube progress", systemImage: "arrow.clockwise",
+                                   description: Text("Pull down to try again."))
+        } else {
+            ContentUnavailableView("Nothing to continue", systemImage: "play.circle",
+                                   description: Text("Recent videos you’ve started on YouTube appear here."))
+        }
+    }
 
     private var libraryMenu: some View {
         Menu {
@@ -1238,6 +1308,7 @@ struct WatchView: View {
                     } else {
                         ViewThatFits(in: .horizontal) {
                             Text(section == .discover ? topic : section.label).fixedSize()
+                            if section == .youtubeResume { Text("Continue").minimumScaleFactor(0.7) }
                             Text(section == .discover ? topic : section.label).minimumScaleFactor(0.7)
                         }
                     }
@@ -1255,12 +1326,25 @@ struct WatchView: View {
         switch item {
         case .discover: "house"
         case .subscriptions: "rectangle.stack.badge.play"
+        case .youtubeResume: "play.circle"
         case .recent: "clock"
         case .saved: "bookmark"
         }
     }
 
     @ViewBuilder private var sectionButtons: some View {
+        if showsYouTubeResume && checkingBookmark != nil {
+            Text("Checking for a recent video. YouTube may save your spot when you leave its player.")
+                .font(.footnote).foregroundStyle(.secondary).padding(.horizontal, 16)
+        }
+        if request.recommendationFeed, request.topic == nil, let issue = model.youtubeHome.problem {
+            Button { connect = true } label: {
+                Label(homeConnection == nil || !browser.usingYouTubeHome
+                      ? "Using Flow recommendations. \(issue.localizedDescription)"
+                      : issue.localizedDescription, systemImage: "exclamationmark.circle")
+                    .multilineTextAlignment(.leading).font(.footnote).padding(.horizontal, 16)
+            }.accessibilityIdentifier("watch.youtubeHomeNotice")
+        }
         if section == .subscriptions, let channel = subscriptionsChannel {
             Label(channel.title, systemImage: "person.crop.circle").font(.subheadline.weight(.medium))
                 .foregroundStyle(.secondary).padding(.horizontal, 16)
@@ -1279,7 +1363,7 @@ struct WatchView: View {
     }
 
     private var subscriptionsChannel: YouTubeChannel? {
-        account.channel
+        account.channel ?? model.youtubeHome.identity?.channel
     }
 
     private var connectionPrompt: some View {
@@ -1307,6 +1391,13 @@ struct WatchView: View {
         let width = max(0, (homeSize.width - 32 - CGFloat(columns - 1) * 12) / CGFloat(columns))
         if !search.isEmpty {
             if !opening || !rows.isEmpty {
+                if searchAccount != nil, !rows.isEmpty || browser.searchPage.count > 0 {
+                    Text(browser.usingYouTubeSearch ? "YouTubeKit results" :
+                         (filters.active ? "Guest results with filters" : "Guest results"))
+                        .font(.caption).foregroundStyle(.secondary)
+                        .padding(.horizontal, 16).frame(maxWidth: .infinity, alignment: .leading)
+                        .accessibilityIdentifier("watch.searchSource")
+                }
                 WatchSearchResults(browser: browser, rows: rows, request: request, width: homeSize.width, open: open)
             }
         } else if columns > 1 {
@@ -1392,7 +1483,10 @@ struct WatchView: View {
             visibility: { previews.show(video.id, visible: $0) },
             preparationVisibility: { visibleCards.show(video.id, visible: $0) },
             unavailable: { previews.skip(video.id); visibleCards.skip(video.id) }, open: { comments, start in
-                let selection = WatchSelection(video: video, collection: rows, start: start, comments: comments)
+                var selection = WatchSelection(video: video, collection: rows, start: start, comments: comments)
+                if section == .youtubeResume, remember, start == nil {
+                    selection.start = library.playbackRecord(video.id)?.resumeAt
+                }
                 open(selection)
             })
     }

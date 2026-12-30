@@ -7,15 +7,17 @@ struct WatchSubscriptionsView: View {
     @EnvironmentObject private var navigation: WatchPresentation
     @EnvironmentObject private var library: WatchLibrary
     private var webSource: UUID? {
-        nil
+        model.watchAccount.channel == nil ? model.youtubeHome.connection : nil
     }
     private var rows: [WatchVideo] {
+        if webSource != nil { return model.youtubeHome.directory?.channels.map(\.destination) ?? [] }
         return library.engagement.directory?.rows.map(\.target) ?? []
     }
     @State private var loading = false
     @State private var failure: String?
     private var cursor: String? { library.engagement.directory?.next }
     private var more: Bool {
+        if webSource != nil { return model.youtubeHome.directory?.next != nil }
         return cursor != nil
     }
     @State private var query = ""
@@ -53,6 +55,12 @@ struct WatchSubscriptionsView: View {
         .toolbar(.visible, for: .navigationBar)
         .task(id: phase == .active ? webSource?.uuidString ?? library.profile : nil) {
             guard phase == .active else { return }
+            if webSource != nil {
+                // A first-page refresh would drop the reader's place in a
+                // longer list. It can still be refreshed with a pull.
+                if model.youtubeHome.directory?.hasAppendedPages != true { await load(reset: true) }
+                return
+            }
             if library.engagement.directory == nil || library.engagement.directoryNeedsRefresh {
                 await load(reset: true)
             }
@@ -70,6 +78,10 @@ struct WatchSubscriptionsView: View {
         loading = true
         defer { if generation == id { loading = false } }
         do {
+            if let source = webSource {
+                try await model.youtubeHome.loadDirectory(source: source, reset: reset)
+                return
+            }
             guard let owner = model.watchAccount.channel?.id else { return }
             let next = try await model.watchAccount.subscribedChannels(owner: owner, pageToken: token)
             guard !Task.isCancelled, generation == id, model.watchAccount.channel?.id == owner,

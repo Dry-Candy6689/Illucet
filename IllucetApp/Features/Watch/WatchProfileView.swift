@@ -2,8 +2,9 @@ import SwiftUI
 
 struct WatchProfilePicture: View {
     @Environment(\.illucetPalette) private var theme
-    private var channel: YouTubeChannel? { account.channel }
-    private var portrait: WatchAccountPortrait? { account.portrait }
+    @EnvironmentObject private var model: IllucetAppModel
+    private var channel: YouTubeChannel? { account.channel ?? model.youtubeHome.identity?.channel }
+    private var portrait: WatchAccountPortrait? { account.channel == nil ? model.youtubeHome.portrait : account.portrait }
     @ObservedObject var account: YouTubeAuthorization
     var size: CGFloat = 24
     var incognito = false
@@ -151,14 +152,26 @@ struct WatchProfileView: View {
         .buttonStyle(.plain).padding(.trailing, -8)
     }
 
+    private var hasYouTubeFeed: Bool {
+        model.youtubeHome.connection != nil
+    }
+
     private var profileName: String {
         if library.incognito { return "Incognito" }
         if let name = current?.channel.title ?? account.channel?.title { return name }
-        return "Guest"
+        if let name = model.youtubeHome.identity?.channel.title { return name }
+        return hasYouTubeFeed ? "YouTubeKit" : "Guest"
     }
 
     private var profileSubtitle: String {
         if library.incognito { return "Search and watch history are paused" }
+        if hasYouTubeFeed {
+            if let id = model.youtubeHome.identity, let owner = account.channel, id.channel.id != owner.id {
+                return "Recommendations from \(id.handle ?? id.channel.title)"
+            }
+            return [current?.handle ?? model.youtubeHome.identity?.handle, "YouTube recommendations"]
+                .compactMap { $0 }.joined(separator: " · ")
+        }
         return current?.handle ?? (account.channel == nil ? "Watching on this device" : "Connected to Flow")
     }
 
@@ -185,11 +198,11 @@ struct WatchProfileView: View {
                 }
             } else {
                 Button(action: connect) {
-                    pill("Sign in", primary: true)
+                    pill(hasYouTubeFeed ? "Connect Google" : "Sign in", primary: true)
                 }
                 .accessibilityIdentifier("watch.signIn")
             }
-            if account.channel != nil {
+            if account.channel != nil || hasYouTubeFeed {
                 NavigationLink { WatchSubscriptionsView() } label: { pill("Subscriptions") }
                     .accessibilityIdentifier("watch.subscriptionsList")
             } else {

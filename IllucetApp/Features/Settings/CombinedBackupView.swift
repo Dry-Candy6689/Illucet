@@ -5,6 +5,7 @@ extension IllucetAppModel {
     var flowProfileTitle: String {
         if watchSessions.current.incognito { return "Incognito" }
         if let title = watchAccount.channel?.title { return title }
+        if youtubeHome.connection != nil { return youtubeHome.identity?.channel.title ?? "YouTubeKit" }
         return "Guest"
     }
 

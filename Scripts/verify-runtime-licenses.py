@@ -52,6 +52,9 @@ def verify(root=ROOT, bundle=None):
         raise ValueError("Bundled BgUtils notice changed")
     aria = json.loads((root / "Config/Aria2.json").read_text())
     notices = ((bundle or root / "docs") / "ThirdPartyNotices.txt").read_text()
+    if ("YouTubeKit @ " not in notices or "Antoine Bollengier" not in notices
+            or "SwiftyJSON (included in YouTubeKit)" not in notices or "Ruoyu Fu, Pinglin Tang" not in notices):
+        raise ValueError("Missing YouTubeKit or SwiftyJSON notice")
     if ("aria2 " + aria["version"] not in notices or "version 2 of the License" not in notices
             or "(at your option) any later version" not in notices):
         raise ValueError("Missing aria2 version or GPL-2.0-or-later notice")
@@ -67,6 +70,7 @@ def verify(root=ROOT, bundle=None):
             if hashlib.sha256((framework / name).read_bytes()).hexdigest() != digest:
                 raise ValueError("aria2 native archive changed")
     print(f"Verified {len(actual)} Python distribution licenses and the BgUtils source, bundle and notice.")
+    print("Verified YouTubeKit and SwiftyJSON notices.")
     print("Verified aria2 GPL-2.0-or-later notice and available native provenance.")
 
 

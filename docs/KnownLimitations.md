@@ -10,8 +10,9 @@
   manually. Shorts offer a link to open YouTube. Picture in Picture and
   background listening are for native long-form playback only. Some videos
   require opening YouTube. If the YouTube player stalls, choose **Back to Illucet player**.
-- Flow builds **For you** on your device. Your YouTube Home feed, watch progress
-  and recommendation feedback do not sync. The Shorts and channel filters need positive identification.
+- Guest and Google-only viewers get Flow’s local recommendations. The optional
+  YouTubeKit connection uses YouTube’s Home and Shorts recommendations.
+  Progress updates can be delayed, and YouTube can change its web interface. The Shorts and channel filters need positive identification.
   Comments are a bounded public sample. Posting a top-level comment needs Flow sign-in with actions enabled. Use YouTube to write replies.
   YouTube account actions need a separate optional permission. Ratings are personal.
 

@@ -202,6 +202,7 @@ final class IllucetAppModel: ObservableObject {
     lazy var watchSessions = WatchSessions(preferences: watchPreferences, fixture: fixtureMode)
     var watchAccount: YouTubeAuthorization { watchSessions.current.account }
     var watchLibrary: WatchLibrary { watchSessions.current.library }
+    var youtubeHome: YouTubeHome { watchSessions.current.home }
     lazy var watchBreaks: WatchBreakSession = {
         let session = WatchBreakSession(preferences: watchPreferences)
         #if DEBUG

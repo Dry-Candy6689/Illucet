@@ -4,6 +4,7 @@ Illucet's original code is licensed under [GPL-3.0](../LICENSE), copyright 2026 
 
 | Component | Pinned version | License in pinned artifact | Notes |
 | --- | --- | --- | --- |
+| [YouTubeKit](https://github.com/b5i/YouTubeKit/tree/6532af39da4c1612b0a1af603792419d8fb0e67f) | `6532af39da4c` | MIT | Includes SwiftyJSON (MIT). Both notices are in `ThirdPartyNotices.txt`. The JavaScript resource retains its upstream notices. |
 | CPython | 3.15.3 | Python Software Foundation License and historical notices | Full text is bundled at `python/lib/python3.15/LICENSE.txt`. |
 | yt-dlp | 2026.12.22.232701 | Unlicense | Pure Python; pinned wheel license is under its `.dist-info/licenses` directory. |
 | yt-dlp EJS | 0.9.0 | Unlicense AND MIT AND ISC | Metadata covers EJS plus its bundled JavaScript dependencies. |

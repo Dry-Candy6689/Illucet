@@ -7,7 +7,7 @@
 
 Download media on iPhone and iPad, watch YouTube in **Illucet Flow** and share large videos by link.
 
-**[Download 1.6.0](https://github.com/Dry-Candy6689/Illucet/releases/download/v1.6.0/Illucet.ipa)** · [What's new and checksums](https://github.com/Dry-Candy6689/Illucet/releases/tag/v1.6.0) · [1.1.0 without Flow](https://github.com/Dry-Candy6689/Illucet/releases/download/v1.1.0/Illucet.ipa)
+**[Download 1.6.1](https://github.com/Dry-Candy6689/Illucet/releases/download/v1.6.1/Illucet.ipa)** · [What's new and checksums](https://github.com/Dry-Candy6689/Illucet/releases/tag/v1.6.1) · [1.1.0 without Flow](https://github.com/Dry-Candy6689/Illucet/releases/download/v1.1.0/Illucet.ipa)
 
 Requires iOS or iPadOS 26 or later. Both IPAs are unsigned. [Signing and installation](docs/Signing.md)
 
@@ -36,9 +36,12 @@ Save videos, audio, subtitles and images to Illucet, Files or Photos. Queue a li
 
 Watch videos and Shorts, read comments and save videos offline without an account. Pinch to zoom up to 8× or swipe down to keep watching while you browse. Manage offline videos in **You → Downloads**.
 
-[Sign in](docs/YouTube.md) for subscriptions and YouTube playlists. You can also give Flow permission to like videos and post comments. You’ll need a Google Cloud project, and account features use its API quota.
+Open **Flow → You → Accounts** to choose [how you connect](docs/YouTube.md). Use either connection or both.
 
-Flow has its own recommendations. History and the queue stay on your device. [See Flow on iPad](docs/YouTube.md#youtube-accounts)
+- **YouTubeKit** brings your YouTube Home and Shorts recommendations into Flow. Signed-in search and watch progress sync start on and can be switched off separately. This unofficial option needs no Google Cloud project.
+- **Google** connects subscriptions and playlists. Enable **Allow YouTube actions** to like, comment, subscribe, edit playlists and upload. This option uses your Google Cloud project and its API quota.
+
+Guest and Google-only viewers keep Flow’s local feed. [See Flow on iPad](docs/YouTube.md#youtube-accounts)
 
 ## Upload
 
@@ -46,7 +49,7 @@ Share a large video by uploading it to your YouTube channel and sending the link
 
 Videos default to **Unlisted**. [Anyone with the link can watch and reshare it](https://support.google.com/youtube/answer/157177).
 
-Open **Settings → YouTube Upload** or turn on **Show Upload button** in Flow’s Feed settings. Upload can use Flow’s Google account when YouTube actions are enabled.
+Open **Settings → YouTube Upload** or turn on **Show Upload button** in Flow’s Feed settings. Upload can use Flow’s Google account when YouTube actions are enabled. To publish to another channel, open **Upload → Settings → Accounts → Use a different channel**.
 
 <details>
 <summary>Build from source</summary>

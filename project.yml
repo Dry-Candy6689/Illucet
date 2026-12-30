@@ -7,6 +7,11 @@ options:
   xcodeVersion: "27.0"
   createIntermediateGroups: true
 
+packages:
+  YouTubeKit:
+    url: https://github.com/b5i/YouTubeKit.git
+    revision: 6532af39da4c1612b0a1af603792419d8fb0e67f
+
 configs:
   Debug: debug
   Release: release
@@ -19,6 +24,10 @@ settings:
   configs:
     Release:
       ENABLE_CODE_COVERAGE: NO
+      # Strip final binaries only. A command-line setting would also strip
+      # unresolved references from SwiftPM object files before linking.
+      STRIP_INSTALLED_PRODUCT: YES
+      STRIP_STYLE: all
   base:
     TARGETED_DEVICE_FAMILY: "1,2"
     SUPPORTS_MACCATALYST: NO
@@ -31,8 +40,8 @@ settings:
     INFOPLIST_KEY_NSPhotoLibraryUsageDescription: "Show and save the completed video you explicitly selected."
     INFOPLIST_KEY_UIBackgroundModes: "audio fetch processing"
     INFOPLIST_KEY_UISupportedInterfaceOrientations: "UIInterfaceOrientationPortrait UIInterfaceOrientationPortraitUpsideDown UIInterfaceOrientationLandscapeLeft UIInterfaceOrientationLandscapeRight"
-    CURRENT_PROJECT_VERSION: 51
-    MARKETING_VERSION: 1.6.0
+    CURRENT_PROJECT_VERSION: 52
+    MARKETING_VERSION: 1.6.1
 
 targets:
   Illucet:
@@ -76,6 +85,7 @@ targets:
         OTHER_LDFLAGS: "$(inherited) -lm -lpthread"
         CLANG_CXX_LANGUAGE_STANDARD: c++17
     dependencies:
+      - package: YouTubeKit
       - framework: Vendor/Frameworks/Python.xcframework
         embed: true
       - framework: Vendor/Frameworks/QuickJS.xcframework

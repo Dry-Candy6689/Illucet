@@ -39,7 +39,7 @@ struct WatchIncognitoControl<Content: View>: View {
 struct YouTubeConnectionView: View {
     enum Start: String, Identifiable {
         case overview, setup = "Google sign-in setup", google = "Google account"
-        case privacy = "Privacy"
+        case youtubeKit = "YouTubeKit", privacy = "Privacy"
         var id: Self { self }
     }
 
@@ -145,7 +145,7 @@ struct YouTubeConnectionView: View {
     private var incognito: Bool { !uploading && model.watchSessions.current.incognito }
 
     private var feedConnected: Bool {
-        false
+        model.youtubeHome.connection != nil
     }
 
     private var incognitoSection: some View {
@@ -161,6 +161,7 @@ struct YouTubeConnectionView: View {
     }
 
     @ViewBuilder private var connections: some View {
+        if !uploading { PersonalSignInGuide() }
         Section {
             if let channel = account.channel {
                 Label(channel.title, systemImage: "checkmark.circle.fill")
@@ -223,6 +224,7 @@ struct YouTubeConnectionView: View {
             }
         }.id(Start.google)
         if let message { Section { Text(message).foregroundStyle(IllucetTheme.danger) } }
+        if !uploading { PersonalHomeConnection().id(Start.youtubeKit) }
         if uploading, account.channel == nil, !account.storageFailed, sharedChannel == nil || choosingUploadOverride {
             instructions
         }

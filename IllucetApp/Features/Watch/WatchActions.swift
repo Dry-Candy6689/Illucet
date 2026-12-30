@@ -83,6 +83,7 @@ final class WatchActions: ObservableObject {
         let account = model.watchAccount
         let state = model.watchLibrary.engagement
         guard let owner = account.channel?.id else {
+            if video.channelID != nil { await model.youtubeHome.prepareSubscriptionLabels() }
             return
         }
         let version = state.version(for: video.id)
@@ -102,6 +103,7 @@ final class WatchActions: ObservableObject {
     func loadSubscriptions(_ targets: [String], model: IllucetAppModel) async {
         let account = model.watchAccount
         let state = model.watchLibrary.engagement
+        if account.channel == nil, !targets.isEmpty { await model.youtubeHome.prepareSubscriptionLabels(); return }
         guard let owner = account.channel?.id, !writing, !Task.isCancelled else { return }
         let requested = targets.filter { $0 != owner }
         guard !requested.isEmpty else { return }
@@ -554,11 +556,11 @@ struct WatchSubscribeButton: View {
     var preview = false
 
     private var owner: String? {
-        model.watchAccount.channel?.id
+        model.watchAccount.channel?.id ?? model.youtubeHome.identity?.channel.id
     }
 
     private func readOnlySubscription(_ target: String) -> Bool {
-        false
+        model.watchAccount.channel == nil && model.youtubeHome.directory?.ids.contains(target) == true
     }
 
     var body: some View {

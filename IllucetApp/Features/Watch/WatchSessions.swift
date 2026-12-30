@@ -1,12 +1,14 @@
 import Foundation
 import Observation
 
-/// Incognito uses a separate browsing context without the saved Google grant.
+/// Flow switches the entire browsing context together. Neither the Google
+/// grant nor the YouTube Home session belongs to the temporary viewer.
 @MainActor @Observable
 final class WatchSessions {
     @MainActor
     final class Viewer {
         let account: YouTubeAuthorization
+        let home: YouTubeHome
         let incognito: Bool
         private let preferences: UserDefaults
         private let fixture: Bool
@@ -16,6 +18,7 @@ final class WatchSessions {
         lazy var library: WatchLibrary = {
             let result = WatchLibrary(preferences: preferences, fixture: fixture, historyDirectory: directory,
                                       account: account, incognito: incognito)
+            result.usePersonalHome(home)
             if !fixture && !incognito {
                 result.homeOpening = WatchHomeOpening(directory: URL.cachesDirectory.appending(path: "Illucet/Flow"))
             }
@@ -23,7 +26,7 @@ final class WatchSessions {
         }()
 
         init(preferences: UserDefaults, fixture: Bool, incognito: Bool,
-             account: YouTubeAuthorization? = nil) {
+             account: YouTubeAuthorization? = nil, homeStorage: (any AccountSecureStorage)? = nil) {
             self.preferences = preferences
             self.fixture = fixture
             self.incognito = incognito
@@ -32,6 +35,9 @@ final class WatchSessions {
             directory = folder
             self.account = account ?? YouTubeAuthorization(.watch, storage: isolated ? PreviewAccountStorage() : nil,
                                                            portraitDirectory: folder?.appending(path: "Account"))
+            let storage: any AccountSecureStorage = homeStorage ?? (isolated ? PreviewAccountStorage() :
+                KeychainAccountStorage(service: (Bundle.main.bundleIdentifier ?? "com.local.illucet") + ".flow-home"))
+            home = YouTubeHome(storage: storage, portraitDirectory: folder?.appending(path: "HomeAccount"))
         }
 
         /// Only the default Home can start during workspace restoration.
@@ -43,21 +49,26 @@ final class WatchSessions {
             func enabled(_ name: String) -> Bool { preferences.object(forKey: "watch." + name) as? Bool ?? true }
             let remember = enabled("remember")
             let personal = remember && enabled("personalized")
-            return WatchBrowseRequest(section: .discover, search: "", shorts: enabled("showShorts"),
+            var request = WatchBrowseRequest(section: .discover, search: "", shorts: enabled("showShorts"),
                 personalized: personal, hideFinished: remember && enabled("hideFinished"),
                 owner: account.channel?.id, available: library.topics, includeSubscriptions: enabled("includeSubscriptions"),
                 interests: personal ? library.importedInterests : .init())
+            request.homeConnection = home.connection
+            return request
         }
 
         var connected: Bool {
+            if home.connection != nil { return true }
             return account.channel != nil
         }
 
         var settingsScope: WatchSettingsSearch.Scope {
-            return .init(incognito: incognito, google: account.channel != nil, youtube: false)
+            let youtube = home.connection != nil
+            return .init(incognito: incognito, google: account.channel != nil, youtube: youtube)
         }
 
         var storageUnavailable: Bool {
+            if home.problem == .storage { return true }
             return account.storageFailed
         }
 
@@ -66,6 +77,8 @@ final class WatchSessions {
             browser.releaseHome()
             browser.startupBuffer.clear()
             browser = WatchBrowser()
+            home.history.cancel()
+            home.discardPages()
         }
     }
 
@@ -74,7 +87,8 @@ final class WatchSessions {
     private let fixture: Bool
     private(set) var current: Viewer
 
-    init(preferences: UserDefaults, fixture: Bool, account: YouTubeAuthorization? = nil) {
+    init(preferences: UserDefaults, fixture: Bool, account: YouTubeAuthorization? = nil,
+         homeStorage: (any AccountSecureStorage)? = nil) {
         self.preferences = preferences
         self.fixture = fixture
         #if DEBUG && targetEnvironment(simulator)
@@ -82,7 +96,7 @@ final class WatchSessions {
             ? YouTubeAuthorization.previewFlowChannel() : account
         #endif
         let viewer = Viewer(preferences: preferences, fixture: fixture, incognito: false,
-                            account: account)
+                            account: account, homeStorage: homeStorage)
         saved = viewer
         current = viewer
         if preferences.bool(forKey: "watch.incognito") {

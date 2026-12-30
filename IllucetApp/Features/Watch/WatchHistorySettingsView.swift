@@ -3,6 +3,7 @@ import UniformTypeIdentifiers
 
 struct WatchHistorySettingsView: View {
     @EnvironmentObject private var library: WatchLibrary
+    @EnvironmentObject private var model: IllucetAppModel
     let name: String
     @AppStorage("watch.remember") private var remember = true
     @State private var exporting = false
@@ -27,7 +28,10 @@ struct WatchHistorySettingsView: View {
                         .foregroundStyle(.secondary)
                 }
             } header: { Text(name) } footer: {
-                Text("Videos and play positions stay on this device until you delete them. Guest and each Flow channel have separate histories. Illucet doesn’t sync them with Google.")
+                Text("Guest and each connected channel have separate histories. When both services are connected, local history uses the Google channel. Clearing local history doesn’t change YouTube history.")
+            }
+            if model.youtubeHome.connection != nil {
+                Section("YouTubeKit") { PersonalHistoryControl(home: model.youtubeHome) }.id("YouTubeKit")
             }
 
             Section {

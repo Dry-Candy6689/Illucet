@@ -33,13 +33,25 @@ class PublicPackageTests(unittest.TestCase):
         self.assertTrue(all(issue.endswith("local linker paths in release executable") for issue in issues))
 
     def test_public_application_excludes_internal_settings_and_storage(self):
-        for marker in (b"watch.playbackLog.v1", "Playback log".encode("utf-16-le"), b"YouTubeKit"):
+        for marker in (b"watch.playbackLog.v1", "Playback log".encode("utf-16-le"), b"watch.settings.playbackLog"):
             data = io.BytesIO()
             with zipfile.ZipFile(data, "w") as archive:
                 archive.writestr("Payload/Illucet.app/Illucet", marker)
             issues = module.inspect_payload("release.ipa", data.getvalue(), [])
             self.assertEqual(issues, ["release.ipa!Payload/Illucet.app/Illucet: internal feature in release executable"])
             self.assertEqual(module.inspect_payload("debug.swift", marker, []), [])
+
+    def test_public_youtubekit_code_is_allowed_but_saved_sessions_are_not(self):
+        label = "Payload/Illucet.app/Illucet"
+        self.assertEqual(module.inspect_payload(label, b"YouTubeKit watch.youtubeHomeSignIn", []), [])
+        archive = io.BytesIO()
+        with zipfile.ZipFile(archive, "w") as zip_file:
+            zip_file.writestr("Payload/Illucet.app/Library/Cookies/Cookies.binarycookies", b"")
+            zip_file.writestr("Payload/Illucet.app/profile.json", b'{"refreshToken":"' + b"x" * 45 + b'"}')
+            zip_file.writestr("Payload/Illucet.app/auth.txt", b"Cookie: SAPISID=" + b"x" * 45)
+        issues = module.inspect_payload("release.ipa", archive.getvalue(), [])
+        self.assertEqual(len(issues), 3)
+        self.assertTrue(all("account data" in issue and "xxxx" not in issue for issue in issues))
 
     def test_simulated_entitlements_do_not_disclose_a_team(self):
         prefix = b"<key>application-identifier</key>\n\t<string>"

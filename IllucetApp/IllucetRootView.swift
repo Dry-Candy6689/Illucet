@@ -15,6 +15,7 @@ struct IllucetRootView: View {
     @State private var mountedMainTabs = false
     @State private var carryingMovie = false
     private var watchBrowser: WatchBrowser { model.watchSessions.current.browser }
+    @State private var enteredFlow = false
     private var watching: Bool { model.selectedTab == .watch }
     private var usesFloatingBar: Bool { UIDevice.current.userInterfaceIdiom == .phone }
     private var visibleBarHeight: CGFloat { usesFloatingBar && !keyboardVisible ? floatingBarHeight : 0 }
@@ -45,6 +46,15 @@ struct IllucetRootView: View {
 
     private var mainContent: some View {
         workspace
+        .background {
+            if !watching && !enteredFlow && !model.fixtureMode {
+                FlowLaunchWarmup(browser: watchBrowser)
+                    .defaultAppStorage(model.watchPreferences)
+            }
+        }
+        .onChange(of: watching, initial: true) { _, active in
+            if active { enteredFlow = true }
+        }
         .modifier(UploadDropTarget(uploads: model.uploads))
         .onChange(of: model.selectedTab) { _, tab in
             if tab != .watch { coveredTab = nil }

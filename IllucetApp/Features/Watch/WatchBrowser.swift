@@ -2,6 +2,7 @@ import SwiftUI
 
 enum WatchSection: String, CaseIterable {
     case discover = "Discover", subscriptions = "Subscriptions"
+    case youtubeResume = "Continue from YouTube"
     case recent = "Recent", saved = "Saved"
     var label: String { self == .discover ? "For you" : rawValue }
 }
@@ -278,6 +279,11 @@ final class WatchBrowser: ObservableObject {
     @Published private(set) var refreshing = false
     @Published private(set) var more = false
     @Published private(set) var message: String?
+    @Published private(set) var usingYouTubeHome = false
+    @Published private(set) var usingYouTubeSearch = false
+    private var searchCursor: YouTubeHomePage.Cursor?
+    private var subscriptionCursor: YouTubeHomePage.Cursor?
+    private var statsBatches = [UUID: (ids: Set<String>, task: Task<Void, Never>)]()
     private var request: WatchBrowseRequest?
     // Keep one loaded Home page while search or another source is in front.
     // An explicit refresh, account change or different filter starts fresh.
@@ -287,6 +293,8 @@ final class WatchBrowser: ObservableObject {
     private let homeTopics = WatchHomeTopics()
 
     func releaseHome() {
+        for batch in statsBatches.values { batch.task.cancel() }
+        statsBatches.removeAll()
         home = nil
         homeTopics.clear()
         posterWindow.cancel()
@@ -312,6 +320,10 @@ final class WatchBrowser: ObservableObject {
             subscribedShorts.removeAll()
             chart = nil
         }
+        subscriptionCursor = nil
+        searchCursor = nil
+        usingYouTubeSearch = false
+        usingYouTubeHome = false
     }
 
     /// Snapshot the current account's public listings as the viewer opens.
@@ -425,6 +437,10 @@ final class WatchBrowser: ObservableObject {
                 home = (request, videos, page, more, round)
             }
             request = input
+            searchCursor = nil
+            subscriptionCursor = nil
+            usingYouTubeSearch = false
+            if home == nil { usingYouTubeHome = false }
             searchPage = .init(); latest = []; cursor = nil
             if input.recommendationFeed {
                 defer { home = nil }
@@ -482,6 +498,7 @@ final class WatchBrowser: ObservableObject {
                 }, shorts: input.shorts)
                 videos = existing
                 prepareRestoredOpening(existing, input: input, model: model)
+                usingYouTubeHome = input.homeConnection != nil && !existing.isEmpty
             }
         }
         defer {
@@ -490,7 +507,65 @@ final class WatchBrowser: ObservableObject {
             if let opening, let scope, existing.isEmpty, !videos.isEmpty, loaded, message == nil,
                generation == id, !Task.isCancelled, viewer === model.watchSessions.current,
                version == opening.revision, profile == library.profile, !viewer.storageUnavailable {
-                opening.remember(videos, scope: scope)
+                if usingYouTubeHome == (input.homeConnection != nil) {
+                    opening.remember(videos, scope: scope)
+                }
+            }
+        }
+        if input.section == .subscriptions, let source = input.subscriptionsSource, !next || subscriptionCursor != nil {
+            do {
+                let result = try await model.youtubeHome.subscriptionFeed(source: source, cursor: next ? subscriptionCursor : nil)
+                try Task.checkCancellation()
+                guard generation == id, input.owner == model.watchAccount.channel?.id,
+                      source == model.youtubeHome.subscriptionsSource(google: input.owner) else { return }
+                videos = WatchVideo.unique(existing + result.videos, showShorts: input.shorts)
+                subscriptionCursor = result.next
+                cursor = nil
+                page = target
+                more = result.next != nil
+                loaded = true
+                return
+            } catch is CancellationError { return }
+            catch {
+                guard generation == id, !Task.isCancelled, input.owner == model.watchAccount.channel?.id,
+                      source == model.youtubeHome.subscriptionsSource(google: input.owner) else { return }
+                // Only a confirmed matching channel may supply a fresh Google
+                // page. Continuations always stay with their original source.
+                guard !next, input.owner != nil else {
+                    message = "Couldn’t load YouTube subscriptions. Try again."
+                    return
+                }
+            }
+        }
+        if let connection = input.homeConnection, input.recommendationFeed, input.topic == nil,
+           !next || usingYouTubeHome {
+            do {
+                let page = try await model.youtubeHome.recommendations(
+                    source: connection, start: target, after: existing, feedback: library.feedback,
+                    hidden: input.hideFinished ? library.finishedIDs : [], showShorts: input.shorts, refresh: refresh,
+                    replacing: refresh && !changed ? videos : [], neededClips: neededClips)
+                try Task.checkCancellation()
+                guard generation == id, input.owner == model.watchAccount.channel?.id,
+                      connection == model.youtubeHome.connection else { return }
+                videos = existing + page.rows
+                self.page = page.next.map { $0 - 1 } ?? target
+                more = page.next != nil
+                usingYouTubeHome = true
+                loaded = true
+                prepareHomeCounts(next ? page.rows : videos, source: connection, model: model)
+                return
+            } catch is CancellationError { return }
+            catch {
+                guard generation == id, !Task.isCancelled, input.owner == model.watchAccount.channel?.id,
+                      connection == model.youtubeHome.connection else { return }
+                // A failed continuation cannot append unrelated local results
+                // to a YouTube page. Retry it without losing the visible rows.
+                if next || (usingYouTubeHome && !videos.isEmpty) {
+                    message = "Couldn’t refresh YouTube recommendations. Try again."
+                    return
+                }
+                // On first load, fall through to Flow and show the source change.
+                usingYouTubeHome = false
             }
         }
         let history = input.personalized ? library.recommendationHistory : []
@@ -552,9 +627,35 @@ final class WatchBrowser: ObservableObject {
                 throw YouTubeError.unavailable
                 #endif
             } else if !input.search.isEmpty {
-                let found = try await model.runtime.watchResults(input.search, filters: input.filters, page: target)
+                var firstPage: WatchSearchPage?
+                var nextAvailable: Bool?
+                if let source = input.searchConnection, source == input.homeConnection,
+                   !input.filters.active, !next || searchCursor != nil {
+                    do {
+                        let results = try await model.youtubeHome.search(input.search, cursor: next ? searchCursor : nil,
+                                                                        source: source)
+                        try Task.checkCancellation()
+                        guard generation == id, source == model.youtubeHome.searchConnection else { return }
+                        if results.page.count > 0 || next {
+                            firstPage = results.page
+                            nextAvailable = results.next != nil
+                            searchCursor = results.next
+                        } else { searchCursor = nil }
+                    } catch {
+                        // Never jump to a different order halfway through results,
+                        // or retry a denied request under a different identity.
+                        guard !next, generation == id, source == model.youtubeHome.searchConnection,
+                              !(error is CancellationError), error as? YouTubeError != .denied,
+                              error as? YouTubeError != .quota else { throw error }
+                        searchCursor = nil
+                    }
+                }
+                let found: WatchSearchPage
+                if let firstPage { found = firstPage }
+                else { found = try await model.runtime.watchResults(input.search, filters: input.filters, page: target) }
                 try Task.checkCancellation()
                 guard id == generation, input.owner == model.watchAccount.channel?.id else { return }
+                if !next { usingYouTubeSearch = firstPage != nil }
                 let before = next ? searchPage.count : 0
                 if !next { searchPage = .init(); latest = [] }
                 var pageInfo = searchPage
@@ -572,7 +673,7 @@ final class WatchBrowser: ObservableObject {
                     items = try await enrichSearch(input, rows: items, model: model, generation: id)
                 }
                 result = .init(videos: items, next: nil)
-                canLoadMore = target < 4 && found.count >= 20 && (pageInfo.count > before ||
+                canLoadMore = target < 4 && (nextAvailable ?? (found.count >= 20)) && (pageInfo.count > before ||
                     items.contains { item in !existing.contains { $0.id == item.id } })
             } else {
                 let rows = try await discover(input, model: model, mix: mix, batch: target, existing: existing,
@@ -593,6 +694,7 @@ final class WatchBrowser: ObservableObject {
             }
             page = target
             cursor = result.next
+            if input.section == .subscriptions { subscriptionCursor = nil }
             more = canLoadMore && (!input.search.isEmpty || videos.count > existing.count || result.next != nil)
             loaded = true
         } catch {
@@ -826,6 +928,58 @@ final class WatchBrowser: ObservableObject {
         return merge(await pictures(enriched), into: counted)
     }
 
+    // These are new recommendations from this connection only. Never send
+    // guest or local history, or one account's feed to another account.
+    static func homeStatsBatch(_ rows: [WatchVideo], owner: String?, homeChannel: String?,
+                               pending: Set<String>, buffer: WatchPlaybackBuffer) -> [WatchVideo] {
+        guard let owner, YouTubeIdentity.isChannel(owner), owner == homeChannel else { return [] }
+        let clips = rows.filter { $0.identifiedShort && !pending.contains($0.id) }
+        return shortStatsBatch(clips.map { buffer.preparedListing($0) })
+    }
+
+    private func prepareHomeCounts(_ rows: [WatchVideo], source: UUID, model: IllucetAppModel) {
+        guard !model.fixtureMode, let owner = model.watchAccount.channel?.id,
+              model.youtubeHome.connection == source, statsBatches.count < 2 else { return }
+        let batch = Self.homeStatsBatch(rows, owner: owner, homeChannel: model.youtubeHome.identity?.channel.id,
+                                       pending: Set(statsBatches.values.flatMap(\.ids)), buffer: startupBuffer)
+        guard !batch.isEmpty else { return }
+        let ticket = UUID(), epoch = startupBuffer.epoch
+        // Publish the shelf first. One existing Data API call can fill up
+        // to 50 rails, including a clip tapped while the batch was loading.
+        let task = Task(priority: .utility) { [weak self, weak model] in
+            defer { self?.statsBatches[ticket] = nil }
+            // First publish the feed, enqueue artwork, and give the public
+            // openings a chance to supply these counts at no extra cost.
+            await Task.yield()
+            guard let model, !Task.isCancelled, self?.startupBuffer.epoch == epoch,
+                  let token = try? await model.watchAccount.accessToken(for: owner),
+                  !Task.isCancelled, model.watchAccount.channel?.id == owner,
+                  model.youtubeHome.subscriptionsSource(google: owner) == source,
+                  let buffer = self?.startupBuffer, buffer.epoch == epoch else { return }
+            let missing = Self.homeStatsBatch(batch, owner: owner, homeChannel: model.youtubeHome.identity?.channel.id,
+                                              pending: [], buffer: buffer)
+            guard !missing.isEmpty,
+                  let results = try? await model.watchAccount.api.uploadStats(token: token, videos: missing),
+                  !Task.isCancelled, let self, self.startupBuffer.epoch == epoch,
+                  model.watchAccount.channel?.id == owner,
+                  model.youtubeHome.subscriptionsSource(google: owner) == source else { return }
+            for row in results {
+                self.startupBuffer.countUpdate(for: row.id)(row.rankingLikes, row.listingComments)
+            }
+            // Some signed-in shelves supply only a title and poster. Reuse
+            // the owner from this same response, without reordering the feed
+            // or copying account dates and statistics into public history.
+            guard self.usingYouTubeHome, self.request?.homeConnection == source,
+                  self.request?.recommendationFeed == true else { return }
+            let indexed = Dictionary(results.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
+            let updated = self.videos.map { row in
+                guard row.identifiedShort, let extra = indexed[row.id] else { return row }
+                return row.fillingOwner(from: extra)
+            }
+            if updated != self.videos { self.videos = updated }
+        }
+        statsBatches[ticket] = (Set(batch.map(\.id)), task)
+    }
 
     static func shortStatsBatch(_ rows: [WatchVideo]) -> [WatchVideo] {
         let missing = WatchVideo.unique(rows, showShorts: true).filter {
@@ -1096,6 +1250,20 @@ final class WatchBrowser: ObservableObject {
         }
         let library = model.watchLibrary
         let profile = library.profile
+        if let source = model.youtubeHome.connection {
+            do {
+                let page = try await model.youtubeHome.recommendations(
+                    source: source, start: 0, after: existing, feedback: library.feedback,
+                    hidden: hideFinished ? library.finishedIDs : [], showShorts: true, clipsOnly: true)
+                try Task.checkCancellation()
+                guard source == model.youtubeHome.connection, library.profile == profile else { throw CancellationError() }
+                prepareHomeCounts(page.rows, source: source, model: model)
+                return page.rows
+            } catch is CancellationError { throw CancellationError() }
+            catch {
+                guard existing.isEmpty, source == model.youtubeHome.connection, library.profile == profile else { return [] }
+            }
+        }
         let mix = WatchFeed(topic: nil, round: round + index, history: personalized ? library.recommendationHistory : [],
                             available: library.topics, watched: personalized ? library.watchedIDs : [],
                             finished: library.finishedIDs, seed: personalized ? library.importedInterests : .init(),

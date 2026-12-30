@@ -7,9 +7,9 @@ transport, verification, processing and export through typed protocols.
 | Area | Owner and contract |
 | --- | --- |
 | Extraction | RuntimeEnvironment, PythonEngine, YTDLPExtractorEngine, StreamResolver; embedded CPython/yt-dlp and QuickJS return bounded typed JSON. |
-| Flow | WatchBrowser requests public metadata, paged subscriptions and Shorts. WatchFeed ranks and interleaves them locally. WatchLibrary owns device-only history, feedback, Saved, playlists, the play queue and optional download output. |
+| Flow | WatchBrowser requests public metadata, paged subscriptions and Shorts. WatchFeed ranks and interleaves them locally for guests and Google-only viewers. YouTubeHome supplies personalized Home and Shorts when connected. WatchLibrary owns device-only history, feedback, Saved, playlists, the play queue and optional download output. |
 | Playback | WatchViewer mounts one active player. Shorts always use AVPlayer. Full-length videos can also use the nonpersistent YouTube player. WatchMovieSession owns Picture in Picture and movie controls. WatchShortRemote routes optional Next and Previous commands to the active Shorts pager. WatchVideoPage holds comments in memory. |
-| YouTube access | Upload prefers a dedicated grant, then an eligible Flow Google grant. The two Keychain entries remain separate from each other and from website sessions. |
+| YouTube access | Upload prefers a dedicated grant, then an eligible Flow Google grant. The Google grants and YouTubeKit session have separate Keychain entries. Only Google can authorize uploads. Incognito detaches both Flow connections. |
 | Upload | UploadFiles owns local copies and verified suffixes. UploadCoordinator persists state and reconciles native BackgroundVideoTransfer tasks. Only a matching receipt can enable a link. |
 | Transfers | StreamDownloadService owns URLSession and delegates. Direct/Range, DASH and HLS acquisition preserve exact selected identity. |
 | HLS | Parser/resolver → sequential staging and optional AES-128-CBC decryption → HLSLocalStreamAssembler → job-local publication. |

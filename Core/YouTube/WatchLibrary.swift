@@ -141,6 +141,29 @@ final class WatchLibrary: ObservableObject {
     private var progress: WatchHistoryStore?
     var homeOpening: WatchHomeOpening?
     private var channelChanges: AnyCancellable?
+    private weak var personalHome: YouTubeHome?
+    private var googleOwner: String?
+
+    /// Only explicit YouTube resumptions belong here. A more recent local
+    /// completion or restart can suppress a stale server bookmark.
+    var continueFromYouTube: [WatchVideo] {
+        guard let home = personalHome, home.historyConnection != nil,
+              preferences.object(forKey: "watch.remember") as? Bool != false else { return [] }
+        return home.history.recent.rows.compactMap { row in
+            guard let current = playbackRecord(row.id), current.resumeAt > 0 else { return nil }
+            return row.video
+        }
+    }
+
+    func usePersonalHome(_ home: YouTubeHome) {
+        personalHome = home
+        home.onChannelChanged = { [weak self] in
+            self?.homeOpening?.clear()
+            guard let self, self.googleOwner == nil else { return }
+            self.selectProfile(channel: nil)
+        }
+        if googleOwner == nil { selectProfile(channel: nil) }
+    }
     private(set) var watchedIDs = Set<String>()
     private(set) var finishedIDs = Set<String>()
     let alerts: WatchAlerts
@@ -361,8 +384,21 @@ final class WatchLibrary: ObservableObject {
 
     func selectProfile(channel: String?) {
         guard !incognito else { return }
-        let next = WatchHistoryStore.profile(channel: channel)
-        if next != profile {
+        let next: String
+        var accountChanged = false
+        accountChanged = channel != googleOwner
+        googleOwner = channel
+        if let owner = channel ?? personalHome?.identity?.channel.id {
+            next = WatchHistoryStore.profile(channel: owner)
+        } else if let id = personalHome?.connection {
+            // A signed-in viewer can have no public channel, or YouTube can
+            // omit its header. Never use the guest's data for that session.
+            let key = Data(("Illucet.Watch.Connection/" + id.uuidString).utf8)
+            next = SHA256.hash(data: key).map { String(format: "%02x", $0) }.joined()
+        } else {
+            next = WatchHistoryStore.guest
+        }
+        if accountChanged || next != profile {
             homeOpening?.clear()
             engagement = WatchEngagement()
         }
@@ -469,10 +505,17 @@ final class WatchLibrary: ObservableObject {
     /// local exports, local history actions or the guest recommendation model.
     func playbackRecord(_ id: String) -> WatchRecord? {
         let local = record(id)
+        if let personalHome, personalHome.historyConnection != nil,
+           preferences.object(forKey: "watch.remember") as? Bool != false {
+            return personalHome.history.progress(for: id, local: local)
+        }
         return local
     }
 
     func hasWatched(_ id: String) -> Bool {
+        if let personalHome, personalHome.historyConnection != nil,
+           preferences.object(forKey: "watch.remember") as? Bool != false,
+           personalHome.history.recent.seen.contains(id) { return true }
         return watchedIDs.contains(id)
     }
     func isSaved(_ id: String) -> Bool { saved.contains { $0.id == id } }

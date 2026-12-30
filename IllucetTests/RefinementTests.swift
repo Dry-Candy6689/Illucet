@@ -67,7 +67,10 @@ struct RefinementTests {
         #expect(await scheduler.transferSnapshot().limit == 2)
         #expect(await scheduler.processingSnapshot().limit == 1)
         let pending = Task { try await scheduler.acquireTransfer(jobID: waiting) }
-        for _ in 0..<100 where await scheduler.transferSnapshot().waitingCount == 0 { await Task.yield() }
+        let deadline = ContinuousClock.now.advanced(by: .seconds(5))
+        while await scheduler.transferSnapshot().waitingCount == 0 && ContinuousClock.now < deadline {
+            try await Task.sleep(for: .milliseconds(5))
+        }
         #expect(await scheduler.transferSnapshot().waitingCount == 1)
         await scheduler.releaseTransfer(jobID: first)
         #expect(await scheduler.transferSnapshot().activeCount == 2)

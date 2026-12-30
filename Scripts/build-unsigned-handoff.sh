@@ -36,8 +36,6 @@ env DEVELOPER_DIR="${DEVELOPER_DIR}" \
     -configuration Release \
     ENABLE_CODE_COVERAGE=NO \
     DEPLOYMENT_POSTPROCESSING=YES \
-    STRIP_INSTALLED_PRODUCT=YES \
-    STRIP_STYLE=all \
     ILLUCET_STARTUP_PYTHON="$ILLUCET_STARTUP_PYTHON" \
     -destination 'generic/platform=iOS' \
     -derivedDataPath "${DEVICE_DERIVED_DATA}" \
@@ -67,8 +65,6 @@ env DEVELOPER_DIR="${DEVELOPER_DIR}" \
     -configuration Release \
     ENABLE_CODE_COVERAGE=NO \
     DEPLOYMENT_POSTPROCESSING=YES \
-    STRIP_INSTALLED_PRODUCT=YES \
-    STRIP_STYLE=all \
     ILLUCET_STARTUP_PYTHON="$ILLUCET_STARTUP_PYTHON" \
     -destination 'generic/platform=iOS Simulator' \
     -derivedDataPath "${SIMULATOR_DERIVED_DATA}" \
@@ -96,6 +92,11 @@ fi
 
 for bundle in "$DEVICE_APP" "$SIMULATOR_APP"; do
     "$ILLUCET_STARTUP_PYTHON" -ISB "$SCRIPT_DIR/prune-python-runtime.py" --verify-startup "$bundle"
+    # A linked library by itself doesn't ensure that the Accounts UI shipped.
+    LC_ALL=C grep -aFq 'watch.youtubeHomeSignIn' "$bundle/Illucet" || {
+        echo "Release app is missing the YouTubeKit sign-in option." >&2
+        exit 1
+    }
 done
 
 python3 "${PROJECT_DIR}/Scripts/verify-runtime-licenses.py" --bundle "${DEVICE_APP}"

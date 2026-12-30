@@ -726,6 +726,90 @@ final class WatchAndUploadUITests: XCTestCase {
 }
 
 extension WatchAndUploadUITests {
+    func testYouTubeKitIsAvailableWithGoogleActionsConnected() {
+        continueAfterFailure = false
+        let app = open("watch", extras: ["--ui-upload-flow-channel"])
+        app.buttons["watch.navigation.you"].tap()
+        let accounts = app.buttons["watch.accounts"]
+        XCTAssertTrue(accounts.waitForExistence(timeout: 5))
+        accounts.tap()
+        XCTAssertTrue(app.navigationBars["Flow account"].waitForExistence(timeout: 5))
+        XCTAssertTrue(app.staticTexts["Sample channel"].firstMatch.exists)
+        XCTAssertTrue(app.buttons["youtube.reconnect"].exists)
+        XCTAssertEqual(app.switches["watch.allowActions"].firstMatch.value as? String, "1")
+        let signIn = app.buttons["watch.youtubeHomeSignIn"]
+        revealSetting(signIn, in: app)
+        XCTAssertEqual(signIn.label, "Sign in with YouTubeKit")
+        XCTAssertTrue(app.buttons["watch.youtubeHomeImport"].exists)
+        capture(app, "YouTubeKit below connected Google channel")
+        signIn.tap()
+        XCTAssertTrue(app.navigationBars["YouTubeKit"].waitForExistence(timeout: 5))
+        XCTAssertFalse(app.buttons["watch.useYouTubeHome"].isEnabled)
+        goBack(app)
+        XCTAssertTrue(signIn.waitForExistence(timeout: 5))
+        let reconnect = app.buttons["youtube.reconnect"]
+        for _ in 0..<3 where !reconnect.isHittable {
+            feedDrag(app, from: 0.4, to: 0.68)
+        }
+        XCTAssertTrue(reconnect.isHittable)
+        XCTAssertTrue(app.staticTexts["Sample channel"].firstMatch.exists)
+    }
+
+    func testOptionalHomeSignInKeepsGoogleSeparate() {
+        continueAfterFailure = false
+        let app = open("watch")
+        app.buttons["watch.sections"].tap()
+        XCTAssertTrue(app.buttons["Subscriptions"].waitForExistence(timeout: 4))
+        XCTAssertFalse(app.buttons["Continue from YouTube"].exists)
+        app.buttons["For you"].tap()
+        app.buttons["watch.navigation.you"].tap()
+        XCTAssertTrue(app.buttons["watch.signIn"].waitForExistence(timeout: 4))
+        app.buttons["watch.signIn"].tap()
+        XCTAssertTrue(app.navigationBars["Flow account"].waitForExistence(timeout: 4))
+        let guide = app.buttons["What each sign-in adds"]
+        XCTAssertTrue(guide.waitForExistence(timeout: 4))
+        XCTAssertFalse(app.staticTexts["Both"].exists)
+        capture(app, "Sign-in folded")
+        guide.tap()
+        XCTAssertTrue(app.staticTexts["Both"].waitForExistence(timeout: 3))
+        XCTAssertTrue(app.staticTexts["YouTubeKit"].exists)
+        XCTAssertFalse(app.staticTexts["Upload"].exists)
+        capture(app, "Sign-in choices")
+        app.buttons["Done"].tap()
+        XCTAssertTrue(guide.waitForNonExistence(timeout: 3))
+        app.buttons["watch.signIn"].tap()
+        XCTAssertTrue(guide.waitForExistence(timeout: 4))
+        XCTAssertFalse(app.staticTexts["Both"].exists)
+        XCTAssertFalse(app.buttons["youtube.connect"].isEnabled)
+        XCTAssertFalse(app.switches["watch.saveYouTubePlays"].exists)
+        let browser = app.buttons["watch.youtubeHomeSignIn"]
+        revealSetting(browser, in: app)
+        XCTAssertEqual(browser.label, "Sign in with YouTubeKit")
+        XCTAssertTrue(app.buttons["watch.youtubeHomeImport"].exists)
+        for note in ["YouTube can save your searches and watch progress", "Keep cookie files private"] {
+            XCTAssertTrue(app.staticTexts.matching(NSPredicate(format: "label CONTAINS %@", note)).firstMatch.exists)
+        }
+        capture(app, "Sign-in options")
+        browser.tap()
+        XCTAssertTrue(app.navigationBars["YouTubeKit"].waitForExistence(timeout: 4))
+        XCTAssertTrue(app.staticTexts.matching(NSPredicate(format: "label CONTAINS %@", "turn either off in Accounts")).firstMatch.exists)
+        XCTAssertFalse(app.buttons["watch.useYouTubeHome"].isEnabled)
+        XCTAssertFalse(app.buttons["Try again"].exists)
+        app.buttons["watch.signInHelp"].tap()
+        XCTAssertTrue(app.buttons["Open YouTube"].waitForExistence(timeout: 3))
+        XCTAssertTrue(app.buttons["Restart Google sign-in"].exists)
+        capture(app, "Sign-in help")
+        if app.buttons["Cancel"].exists {
+            app.buttons["Cancel"].tap()
+        } else {
+            app.navigationBars["YouTubeKit"].coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).tap()
+        }
+        XCTAssertTrue(app.buttons["Open YouTube"].waitForNonExistence(timeout: 3))
+        XCTAssertFalse(app.buttons["watch.useYouTubeHome"].isEnabled)
+        goBack(app)
+        XCTAssertFalse(app.buttons["youtube.connect"].isEnabled)
+        XCTAssertFalse(app.switches["watch.youtubeHomeSearch"].exists)
+    }
 
     func testOptionalUploadButtonReturnsToFlowAndKeepsWorkspaceClean() {
         continueAfterFailure = false

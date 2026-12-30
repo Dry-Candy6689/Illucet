@@ -369,12 +369,17 @@ extension YouTubeUploadTests {
         manager.quickUploadEnabled = true
         try await flow.authorize(request, callback: Fixture.callback(request))
         #expect(!manager.willSendImmediately)
-        let primary = try await TestYouTubeService.connected(TestYouTubeService())
+        let publishingService = TestYouTubeService()
+        await publishingService.changeChannel()
+        let primary = try await TestYouTubeService.connected(publishingService)
         let preferred = try await coordinator(files: files, service: service, transfer: VideoTransferSpy(),
                                               storage: TestGrantStorage(), account: primary, flow: flow)
         #expect(preferred.publishingAccount === primary)
+        #expect(preferred.publishingAccount.channel?.id == Fixture.otherChannel)
+        #expect(flow.channel?.id == Fixture.channel)
         try await primary.disconnect()
         #expect(preferred.publishingAccount === flow)
+        #expect(preferred.publishingAccount.channel?.id == Fixture.channel)
         try await flow.disconnect()
         #expect(preferred.publishingAccount.channel == nil)
     }

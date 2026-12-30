@@ -5,9 +5,11 @@
   <a href="screenshots/1.6/ipad-player.png"><img src="screenshots/1.6/ipad-player.png" alt="Big Buck Bunny playing beside the recommendations column on iPad" width="49%"></a>
 </p>
 
-**Flow works as a guest.** Sign in if you want your channel, subscriptions, ratings and YouTube playlists. Access starts read-only. **Allow YouTube actions** lets you rate, subscribe, edit playlists, post public comments and upload videos. Use the clock in the comment box to insert the current playback time. Only **Post** sends it.
+**Flow works as a guest.** Choose either connection or both in **Flow → You → Accounts**. Expand **What each sign-in adds** for a quick comparison.
 
-Flow ranks videos and Shorts on your device using your interests and, when connected, your subscriptions. With personalization on, Flow also mixes in public suggestions from videos you watch. These suggestions stay in memory for up to 15 minutes. YouTube’s personalized Home and watch history stay separate. Under a video, **All** mixes related videos with other topics. **Related** stays closer to the current video.
+**Google** connects your channel, subscriptions and YouTube playlists. Access starts read-only. **Allow YouTube actions** lets you rate, subscribe, edit playlists, post public comments and upload videos. Use the clock in the comment box to insert the current playback time. Only **Post** sends it.
+
+As a guest or with Google alone, Flow ranks videos and Shorts on your device using your interests and any connected subscriptions. With personalization on, Flow also mixes in public suggestions from videos you watch. These suggestions stay in memory for up to 15 minutes. YouTube’s personalized Home and watch history stay separate. Under a video, **All** mixes related videos with other topics. **Related** stays closer to the current video.
 
 Tap the timer to switch between elapsed and remaining time. Tap the title for the description and video details while keeping the player in reach.
 
@@ -39,9 +41,22 @@ When connected, turn on **Incognito** in **Flow → You → Accounts** to browse
 
 On unmetered Wi-Fi or Ethernet, Flow prepares the videos on screen first and then works outward. Turn on **Aggressive preloading** in **Player → Speed and playback** to keep more ready as you scroll. Tapping a video takes priority. Stalls, Low Power Mode, heat and memory pressure reduce preloading.
 
-Guest and Google use the same player. Preparing a card sends a public stream request and can use extra data and battery. It does not add a view to Flow history or report watch progress to your account.
+Guest, Google and YouTubeKit use the same player. Preparing a card sends a public stream request and can use extra data and battery. It does not add a view to Flow history or report watch progress to your account.
 
 **Preload on cellular** is off by default. When enabled, Flow can prepare nearby Home videos and Shorts over mobile data. Low Data Mode disables this preloading. iOS chooses the network.
+
+## YouTubeKit recommendations
+
+Open **Flow → You → Accounts → Sign in with YouTubeKit**. Complete sign-in on Google’s page. Once YouTube opens, tap **Use feed**. Flow checks that it can load your recommendations before saving the connection. You can keep Google connected while you do this.
+
+- **Home and Shorts** use YouTube’s recommendations. Pull down to refresh. Flow can rearrange repeated results without telling YouTube you skipped them.
+- **Subscriptions** can come from either connection. With both connected, Google supplies the channel list, playlists and actions. YouTubeKit supplies subscription videos when the channels match. Check both channel names if you use more than one.
+- **Search with my YouTube account** lets YouTube personalize and save submitted searches. Suggestions and filtered searches use guest access.
+- **Sync watch progress with YouTube** can resume playback across apps. It requires **Remember watched videos**. Find partially watched videos under **Illucet Flow → Continue from YouTube**. Sync excludes previews, offline playback and old local history.
+
+Search and progress sync default to on for new YouTubeKit connections. Change them independently in Accounts and History. Incognito uses neither connection. Disconnect YouTubeKit to return to the local feed and leave your Google connection intact.
+
+YouTubeKit is unofficial and can stop working if YouTube changes. A Google Cloud client ID is only needed for the Google connection. Keep cookie files private. Anyone with a copy may be able to use your account.
 
 ## Connect Upload or Flow
 
@@ -74,6 +89,8 @@ Upload sends the file it receives unchanged. YouTube processes the playback vers
 Press and hold the Illucet icon and choose **Save history and preferences**. Save the file outside the Illucet folder before deleting the app. Import it through **Import preferences** in Illucet or Flow. The file contains settings and one profile’s local viewing history. Anyone with the file can read it.
 
 ## Privacy
+
+The Google and YouTubeKit connections use separate device-only Keychain entries. iOS can retain those entries when you delete an app. To remove access, disconnect each account before uninstalling, including any separate Upload account. Preferences and history exports exclude sign-in credentials.
 
 YouTube receives search and playback requests even in guest mode. Suggestions can send partial queries as you type. Optional [SponsorBlock](https://sponsor.ajay.app/) lookups send a video ID hash prefix.
 

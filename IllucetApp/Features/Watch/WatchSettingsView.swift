@@ -18,6 +18,9 @@ struct WatchSettingsView: View {
 
     private var connectionTitle: String {
         if library.incognito { return "Incognito" }
+        if scope.usesYouTubeHome {
+            return account.channel.map { "\($0.title) + YouTubeKit" } ?? "YouTubeKit"
+        }
         return account.channel?.title ?? "Connect YouTube"
     }
 

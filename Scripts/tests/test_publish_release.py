@@ -189,9 +189,12 @@ class PublicationTests(unittest.TestCase):
         api = FakeGitHub()
         publisher.run(api, 'v1.6.1', SHA, self.directory)
         source = json.loads(api.data[publisher.STORE_SOURCE])
-        version, = source['apps'][0]['versions']
-        self.assertEqual(version['version'], '1.6.1')
+        version, classic = source['apps'][0]['versions']
+        self.assertEqual((version['version'], classic['version']), ('1.6.1', '1.1.0'))
+        self.assertIn('YouTubeKit', version['localizedDescription'])
         self.assertNotIn('buildVersion', version)
+        self.assertNotIn('buildVersion', classic)
+        publisher.run(api, 'v1.6.1', SHA, verify_only=True)
         with zipfile.ZipFile(io.BytesIO(api.data[publisher.IPA])) as ipa:
             self.assertEqual(plistlib.loads(ipa.read('Payload/Illucet.app/Info.plist'))['CFBundleVersion'], '52')
         for field, value in [('buildVersion', '52'), ('marketingVersion', '1.6.1 (52)')]:

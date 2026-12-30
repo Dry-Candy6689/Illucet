@@ -8,6 +8,11 @@ Enable recording before reproducing a problem, then tap **Copy log**. The log
 stays on this device, excludes Incognito and clears when turned off. Public
 Release builds omit recording, storage and the settings page.
 
+The standard project includes the YouTubeKit revision pinned in `project.yml`.
+The package provides web feed models. Flow owns the isolated request transport
+and keeps this session separate from both Google grants. The release check
+requires the sign-in entry point and rejects embedded account data and playback logs.
+
 ## Fast checks
 
 Image extractors are bundled separately from the on-device yt-dlp updater. The
@@ -84,6 +89,7 @@ approval and do not sign in, upload or change an account.
   visits the Home Screen to observe automatic Picture in Picture and checks
   background progress with audio enabled. Screen lock needs a device check.
 - `search-live` checks guest suggestions, creator matches, search filters and Shorts shelves for MKBHD and Mrwhosetheboss.
+- `signin-live` checks the signed-out Google and YouTube pages in an isolated browser. It enters no credentials and clears the session.
 - `shorts-live` prepares three public Shorts from the MKBHD channel and checks paused buffers and reuse after a swipe or a trip Home.
 - `adaptive-live` combines the Shorts and Watch stream flags. It checks one film and three Shorts, including backward swipes and memory use.
 - `opening-live` uses `ILLUCET_OPENING_PROBE=1` with `ILLUCET_WATCH_STREAM_LIVE=1` to check Big Buck Bunny and a public 9to5Mac video after a simulated pause.
@@ -110,6 +116,7 @@ approval and do not sign in, upload or change an account.
 DEVELOPER_DIR=/Applications/Xcode.app/Contents/Developer ILLUCET_SIMULATOR_ID=<simulator-uuid> ILLUCET_WATCH_LIVE=1 Scripts/verify.sh watch-live
 DEVELOPER_DIR=/Applications/Xcode.app/Contents/Developer ILLUCET_SIMULATOR_ID=<simulator-uuid> ILLUCET_WATCH_STREAM_LIVE=1 Scripts/verify.sh watch-stream-live
 DEVELOPER_DIR=/Applications/Xcode.app/Contents/Developer ILLUCET_SIMULATOR_ID=<simulator-uuid> ILLUCET_SEARCH_LIVE=1 Scripts/verify.sh search-live
+DEVELOPER_DIR=/Applications/Xcode.app/Contents/Developer ILLUCET_SIMULATOR_ID=<simulator-uuid> ILLUCET_SIGNIN_PAGE_LIVE=1 Scripts/verify.sh signin-live
 DEVELOPER_DIR=/Applications/Xcode.app/Contents/Developer ILLUCET_SIMULATOR_ID=<simulator-uuid> ILLUCET_SHORTS_LIVE=1 Scripts/verify.sh shorts-live
 DEVELOPER_DIR=/Applications/Xcode.app/Contents/Developer ILLUCET_SIMULATOR_ID=<simulator-uuid> ILLUCET_SHELF_LIVE=1 Scripts/verify.sh shelf-live
 DEVELOPER_DIR=/Applications/Xcode.app/Contents/Developer ILLUCET_SIMULATOR_ID=<simulator-uuid> ILLUCET_RESUME_LIVE=1 Scripts/verify.sh resume-live

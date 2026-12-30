@@ -98,6 +98,7 @@ elif sys.argv[3] != "0":
                 "feed": "testAuthorizedGuestFeedAndDiscussion",
                 "channel": "testAuthorizedPublicCreatorPages",
                 "search": "testAuthorizedCreatorSearch",
+                "signin": "signedOutPagesUseOnePrivateBrowser()",
                 "shorts": "authorizedShortsBuffer()",
                 "adaptive": "guestMixedFeed()",
                 "opening": "guestOpeningAfterCooldown()",
@@ -161,6 +162,8 @@ live_test() {
         live_method="WatchTests/authorizedWatchDiscussion()"
     elif [[ "$live_kind" == "watch-stream" ]]; then
         live_method="WatchTests/authorizedWatchStream()"
+    elif [[ "$live_kind" == "signin" ]]; then
+        live_method="YouTubeSignInTests/signedOutPagesUseOnePrivateBrowser()"
     fi
     [[ "$live_kind" != "updater" ]] || live_method="EmbeddedRuntimeTests/officialExtractorUpdateStagesActivatesAndRestoresBundled()"
     [[ "$live_kind" != "part13" ]] || live_method="DownloadCoordinatorTests/authorizedPart13CreatorAndSidecarSmoke()"
@@ -233,6 +236,8 @@ elif kind == "watch-download":
     tests["EnvironmentVariables"]["ILLUCET_WATCH_DOWNLOAD_LIVE"] = "1"
 elif kind == "watch-stream":
     tests["EnvironmentVariables"]["ILLUCET_WATCH_STREAM_LIVE"] = "1"
+elif kind == "signin":
+    tests["EnvironmentVariables"]["ILLUCET_SIGNIN_PAGE_LIVE"] = "1"
 elif kind == "part13":
     tests["EnvironmentVariables"]["ILLUCET_PART13_LIVE"] = "1"
 elif kind == "updater":
@@ -329,6 +334,7 @@ case "$MODE" in
             '-skip-testing:IllucetTests/WatchTests/authorizedShortsBuffer()' \
             '-skip-testing:IllucetTests/WatchTests/authorizedWatchDownload()' \
             '-skip-testing:IllucetTests/WatchTests/authorizedWatchStream()' \
+            '-skip-testing:IllucetTests/YouTubeSignInTests/signedOutPagesUseOnePrivateBrowser()' \
             '-skip-testing:IllucetTests/DownloadCoordinatorTests/authorizedLiveDownloaderSmoke(_:)' \
             '-skip-testing:IllucetTests/DownloadCoordinatorTests/authorizedLiveVideoDownloadSmoke()' \
             '-skip-testing:IllucetTests/DownloadCoordinatorTests/authorizedDownloadBenchmark()' \
@@ -397,6 +403,10 @@ case "$MODE" in
         [[ "${ILLUCET_WATCH_STREAM_LIVE:-0}" == 1 ]] || fail "set ILLUCET_WATCH_STREAM_LIVE=1 to opt in to public Big Buck Bunny stream playback"
         live_test watch-stream
         ;;
+    signin-live)
+        [[ "${ILLUCET_SIGNIN_PAGE_LIVE:-0}" == 1 ]] || fail "set ILLUCET_SIGNIN_PAGE_LIVE=1 to check signed-out sign-in pages"
+        live_test signin
+        ;;
     updater-live)
         static
         config="${ILLUCET_AUTHORIZED_LIVE_TEST_CONFIG_PATH:-}"
@@ -410,6 +420,6 @@ case "$MODE" in
         live_test account
         ;;
     *)
-        fail "usage: Scripts/verify.sh {static|quick|simulator|live|benchmark|part13-live|updater-live|account-live|watch-live|feed-live|search-live|shorts-live|adaptive-live|opening-live|shelf-live|resume-live|discussion-live|swipe-live|channel-live|watch-stream-live|watch-download-live}"
+        fail "usage: Scripts/verify.sh {static|quick|simulator|live|benchmark|part13-live|updater-live|account-live|signin-live|watch-live|feed-live|search-live|shorts-live|adaptive-live|opening-live|shelf-live|resume-live|discussion-live|swipe-live|channel-live|watch-stream-live|watch-download-live}"
         ;;
 esac

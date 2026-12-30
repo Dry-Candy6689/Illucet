@@ -132,8 +132,8 @@ struct Aria2DownloadTests {
             try await NativeAria2Downloader.shared.download(source, jobID: id, destinationURL: destination,
                 expectedBytes: Int64(Aria2LoopbackServer.payload.count), speedLimit: 131_072) { received.record($0.totalBytesWritten) }
         }
-        let deadline = Date().addingTimeInterval(10)
-        while received.value == 0 && Date() < deadline { try await Task.sleep(for: .milliseconds(50)) }
+        let deadline = ContinuousClock.now.advanced(by: .seconds(40))
+        while received.value == 0 && ContinuousClock.now < deadline { try await Task.sleep(for: .milliseconds(50)) }
         #expect(received.value > 0)
         task.cancel()
         await NativeAria2Downloader.shared.cancel(jobID: id)

@@ -37,6 +37,8 @@ The app uses a trimmed Python standard library: CPython's upstream test suites, 
 
 The unsigned handoff compiles selected startup modules with the same pinned CPython version as the app. It builds and removes a temporary host interpreter, or you can reuse a matching interpreter from the iOS runtime build by exporting its path as `ILLUCET_STARTUP_PYTHON`. For an ordinary Xcode build, leave this setting empty for a smaller source-only build.
 
+Xcode resolves the pinned [YouTubeKit](https://github.com/b5i/YouTubeKit) Swift package on the first build. Use the checked-in revision for reproducible app and simulator builds.
+
 ## Verify and package
 
 ```sh

@@ -25,6 +25,10 @@ RULES = {
     "personal home path": re.compile(rb"(?<![A-Za-z0-9:/])/(?:Users|home)/(?!test/|example/|runner/)[A-Za-z0-9_.-]+/"),
 }
 PRIVATE_SUFFIXES = (".mobileprovision", ".provisionprofile", ".p12", ".pfx", ".p8", ".keychain", ".keychain-db")
+ACCOUNT_FILES = ("cookies.binarycookies", "cookies.txt", "cookies.sqlite", "login data")
+ACCOUNT_DATA = re.compile(
+    rb'"refresh_?[Tt]oken"\s*:\s*"[^"\r\n]{20,}"|(?:^|[\s;])(?:__Secure-[13]PAPISID|SAPISID)[=\t][^\s;"]{20,}'
+)
 MAX_MEMBER_BYTES = 1_500_000_000
 
 
@@ -58,10 +62,13 @@ def inspect_payload(label: str, data: bytes, forbidden: list[str], allowlist: di
             issues.append(f"{label}: local linker paths in release executable")
     if label.endswith("Illucet.app/Illucet"):
         # Check the shipped executable, not the Debug implementation or tests.
-        for marker in ("watch.playbackLog.v1", "Playback log", "YouTubeKit", "watch.settings.playbackLog"):
+        for marker in ("watch.playbackLog.v1", "Playback log", "watch.settings.playbackLog"):
             if any(marker.encode(encoding) in data for encoding in ("utf-8", "utf-16-le", "utf-16-be")):
                 issues.append(f"{label}: internal feature in release executable")
                 break
+    if ".app/" in label and (label.rsplit("/", 1)[-1].casefold() in ACCOUNT_FILES
+                             or ACCOUNT_DATA.search(data)):
+        issues.append(f"{label}: stored account data in application")
     # Inspect actual bundled distribution metadata, including nested runtimes.
     # Source archives may legitimately contain multiple license texts; those
     # texts alone do not establish which code is linked into the application.

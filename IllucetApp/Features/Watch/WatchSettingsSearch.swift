@@ -183,6 +183,12 @@ struct WatchSettingsSearch {
                 "subscriptions playlists" + (scope.google ? "" : " iOS OAuth client ID"))
             add(.account, section: "Privacy", ["Manage Google access"], "refresh token device Keychain revoke permission")
             if scope.google || scope.usesYouTubeHome { add(.account, ["Incognito"], "browse signed out temporary") }
+            if scope.usesYouTubeHome {
+                add(.account, section: "YouTubeKit", ["Search with my YouTube account", "Disconnect YouTubeKit"], "ytk personalize results guest searches")
+                add(.history, section: "YouTubeKit", ["Sync watch progress with YouTube"], "ytk continue resume")
+            } else {
+                add(.account, section: "YouTubeKit", ["Sign in with YouTubeKit", "Import my YouTube cookies"], "ytk home recommendations")
+            }
             add(.notifications, ["Flow notifications", "Also notify me on this device"], notifications)
             if available.alerts { add(.notifications, ["Clear notifications"], "inbox alerts") }
             add(.history, ["Remember watched videos"], "positions local channel guest history sync")

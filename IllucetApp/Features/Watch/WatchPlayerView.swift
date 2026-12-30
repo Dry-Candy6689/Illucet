@@ -428,6 +428,8 @@ struct WatchPlayerView: View {
         .onChange(of: isWatching, initial: true) { _, active in
             breaks.watching(viewingID, active: active)
         }
+        .modifier(PersonalWatchHistory(video: video.id, active: isWatching && !embedded && !preview &&
+                                       initialProfile == library.profile, playback: playback))
         .onChange(of: breaks.status == .reminder && phase == .active, initial: true) { _, presented in
             if presented {
                 pendingShortAction = nil
