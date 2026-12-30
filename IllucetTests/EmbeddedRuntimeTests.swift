@@ -54,10 +54,16 @@ struct EmbeddedRuntimeTests {
                 try await engine.execute(requestID: 3000, requestJSON: #"{"action":"basic"}"#, publicWatch: true)
             }
 
+            // In the first cycle we wait for ordinary reads to finish.
+            // In the second, every read must still be pending when the
+            // shutdown task gets CPU time, even on a busy simulator.
+            let readRequest = cycle == 1
+                ? #"{"action":"delay","steps":120,"interval":0.003}"#
+                : #"{"action":"delay","steps":300,"interval":0.1}"#
             func read(_ id: UInt64, watch: Bool = true) -> Task<String, Error> {
                 Task {
                     try await engine.execute(requestID: id,
-                        requestJSON: #"{"action":"delay","steps":120,"interval":0.003}"#, publicWatch: watch)
+                        requestJSON: readRequest, publicWatch: watch)
                 }
             }
             func running(_ id: UInt64) async -> Bool {
@@ -95,8 +101,13 @@ struct EmbeddedRuntimeTests {
             try await engine.shutdown()
             if cycle == 2 {
                 for (id, job) in zip(ids, reads) {
-                    _ = await job.result
-                    #expect(recorder.events(for: id).contains(where: { $0.kind == "cancelled" }))
+                    let result = await job.result
+                    let lifecycle = recorder.events(for: id).map(\.kind).filter { $0 != "progress" }
+                    #expect(lifecycle == ["started", "cancelled"])
+                    guard case .failure(PythonBridgeError.cancelled) = result else {
+                        Issue.record("Expected a cancellation result for read \(id)")
+                        continue
+                    }
                 }
             }
         }
