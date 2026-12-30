@@ -173,15 +173,34 @@ class PublicationTests(unittest.TestCase):
         source = json.loads(api.data[publisher.STORE_SOURCE])
         app, = source['apps']
         current, classic = app['versions']
-        self.assertEqual((current['version'], current['buildVersion']), ('1.6.0', '51'))
-        self.assertEqual((classic['version'], classic['buildVersion']), ('1.1.0', '11'))
+        self.assertEqual((current['version'], classic['version']), ('1.6.0', '1.1.0'))
         for entry in (current, classic):
+            self.assertNotIn('buildVersion', entry)
             self.assertEqual(entry['downloadURL'],
                 f"https://github.com/{api.repo}/releases/download/v{entry['version']}/Illucet.ipa")
         self.assertEqual(app['downloadURL'], current['downloadURL'])
         self.assertEqual({key: len(value) for key, value in app['screenshots'].items()},
                          {'iphone': 5, 'ipad': 3})
         publisher.run(api, 'v1.6.0', SHA, verify_only=True)
+
+    def test_new_sources_keep_build_numbers_in_the_ipa_only(self):
+        for name, data in bundle(version='1.6.1', build='52').items():
+            (self.directory / name).write_bytes(data)
+        api = FakeGitHub()
+        publisher.run(api, 'v1.6.1', SHA, self.directory)
+        source = json.loads(api.data[publisher.STORE_SOURCE])
+        version, = source['apps'][0]['versions']
+        self.assertEqual(version['version'], '1.6.1')
+        self.assertNotIn('buildVersion', version)
+        with zipfile.ZipFile(io.BytesIO(api.data[publisher.IPA])) as ipa:
+            self.assertEqual(plistlib.loads(ipa.read('Payload/Illucet.app/Info.plist'))['CFBundleVersion'], '52')
+        for field, value in [('buildVersion', '52'), ('marketingVersion', '1.6.1 (52)')]:
+            with self.subTest(field=field):
+                version[field] = value
+                api.data[publisher.STORE_SOURCE] = json.dumps(source).encode()
+                with self.assertRaisesRegex(publisher.ReleaseError, 'source does not match'):
+                    publisher.run(api, 'v1.6.1', SHA, verify_only=True)
+                del version[field]
 
     def test_flow_release_requires_its_complete_store_feed(self):
         api = self.publish_flow()

@@ -439,7 +439,10 @@ for the matching tag, with the generic installation notes as a fallback.
 
 Publication also generates `illucet-source.json` for SideStore and AltStore Classic
 from the verified unsigned IPA and the release notes. The feed records the app
-and extension privacy declarations, version, build, minimum OS, size and SHA-256.
+and extension privacy declarations, version, minimum OS, size and SHA-256.
+From 1.6.0 onward, the shared listing shows only public versions, including for
+older downloads. Validate the internal build number in the IPA and omit
+`buildVersion` from the feed. Each public update needs its own version number.
 The IPA link inside the feed names the exact tag. The public URL in the README
 follows GitHub's latest release, so each verified release updates the feed at the
 same URL. Keep dependency-only runtime releases out of GitHub's latest slot.

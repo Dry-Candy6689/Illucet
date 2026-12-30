@@ -153,6 +153,12 @@ def store_source(repo: str, release: dict, ipa: Path) -> dict:
     listing = json.loads(metadata.read_text()) if metadata.is_file() else {}
     screenshots = store_screenshots(repo, tag, listing.get('screenshots', {}))
     older = previous_versions(website, version, listing.get('previousVersions', []))
+    # SideStore appends buildVersion even when a marketingVersion is supplied.
+    # Keep the old format only when verifying or regenerating pre-1.6 feeds.
+    legacy_builds = tuple(map(int, version.split('.'))) < (1, 6, 0)
+    if not legacy_builds:
+        for entry in older:
+            del entry['buildVersion']
     return {
         'name': 'Illucet',
         'identifier': 'com.local.illucet.source',
@@ -173,7 +179,7 @@ def store_source(repo: str, release: dict, ipa: Path) -> dict:
             'downloadURL': download,
             'versions': [{
                 'version': version,
-                'buildVersion': build,
+                **({'buildVersion': build} if legacy_builds else {}),
                 # GitHub's creation date stays fixed when the draft is published or resumed.
                 'date': date.fromisoformat(release['created_at'][:10]).isoformat(),
                 'localizedDescription': listing.get('update') or release.get('body') or f'Illucet {version}',
@@ -292,6 +298,7 @@ def verify_remote(api, release: dict, tag: str, directory: Path, *, require_stor
         app, = source['apps']
         version, *older = app['versions']
         expected_app = expected['apps'][0]
+        expected_version = expected_app['versions'][0]
         if (source.get('identifier') != expected['identifier']
                 or source.get('sourceURL') != expected['sourceURL']
                 or app.get('marketplaceID') is not None
@@ -299,7 +306,8 @@ def verify_remote(api, release: dict, tag: str, directory: Path, *, require_stor
                 or app.get('screenshots') != expected_app.get('screenshots')
                 or any(app.get(key) != expected_app[key]
                        for key in ('bundleIdentifier', 'downloadURL', 'appPermissions'))
-                or any(version.get(key) != expected_value for key, expected_value in expected_app['versions'][0].items()
+                or any(key in version and key not in expected_version for key in ('buildVersion', 'marketingVersion'))
+                or any(version.get(key) != expected_value for key, expected_value in expected_version.items()
                        if key != 'localizedDescription')):
             raise ReleaseError('Store source does not match the uploaded IPA')
 
